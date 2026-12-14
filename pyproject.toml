@@ -36,6 +36,7 @@ robotgammon = ["ui/static/*", "data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src", "tests"]
 addopts = "-q"
 markers = [
     "slow: long-running tests (deselect with -m 'not slow')",
