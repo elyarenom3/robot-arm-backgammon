@@ -167,3 +167,48 @@ def test_executor_keeps_the_transfer_it_failed(rig):
         ex.run([t])
     assert len(ex.results) == 1 and not ex.results[0].ok and ex.results[0].attempts == 3
     assert ex.results[0].target_xy is None
+
+
+def _spy_on_sends(rig, monkeypatch):
+    sent = []
+    orig = rig.ctl.send
+
+    def spy(p, pitch, gripper=None, adapt=False):
+        sent.append(np.asarray(p, float)[:3].copy())
+        return orig(p, pitch, gripper, adapt)
+
+    monkeypatch.setattr(rig.ctl, "send", spy)
+    return sent
+
+
+def tower_crossings(geom, sent, hanging: float) -> list:
+    """Commanded points that would put the tool, or `hanging` mm of what it carries,
+    into the dice tower. Straight over the funnel opening, going down to let go, is
+    fine; anywhere else over the tower the carried die must clear the rim."""
+    from robotgammon.rig.scad import footprints
+
+    x0, y0, x1, y1 = footprints(geom.cfg)["dice_tower"]
+    m = geom.tower_mouth()
+    bad = []
+    for p in sent:
+        if not (x0 - 5 <= p[0] <= x1 + 5 and y0 - 5 <= p[1] <= y1 + 5):
+            continue
+        over_mouth = abs(p[0] - m.x) < 20 and abs(p[1] - m.y) < 20
+        low = p[2] < m.z + 0.5 if over_mouth else p[2] - hanging < m.z + 0.5
+        if low:
+            bad.append(tuple(np.round(p, 1)))
+    return bad
+
+
+def test_dice_go_over_the_tower_not_through_it(rig, monkeypatch):
+    """The tower is the tallest thing on the table and the die hangs below the cup.
+    Going in, the die must clear the rim until it's over the funnel; coming out, the cup
+    must rise before it moves off (it used to "lift" to the safe height, which from up
+    there meant straight down into the tower)."""
+    world = rig.world
+    world.set_dice([2, 5])
+    sent = _spy_on_sends(rig, monkeypatch)
+    n = rig.manip.roll_dice([d.pos[:2].copy() for d in world.dice])
+    rig.ctl.park()
+    assert n == 2 and sent
+    assert tower_crossings(rig.geom, sent, hanging=float(rig.geom.fixtures["die_size"])) == []

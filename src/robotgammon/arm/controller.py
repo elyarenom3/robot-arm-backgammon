@@ -374,9 +374,11 @@ class ArmController:
         return self.pitch_for(p) if alt is None else alt
 
     def lift(self, dz: float | None = None, speed: float | None = None) -> None:
+        """Up to the safe height (never down to it: above the dice tower that would
+        take the tool into the tower), or up by dz."""
         if self.current is None:
             self.sync()
-        z = self.z_safe if dz is None else self.current[2] + dz
+        z = max(self.z_safe, float(self.current[2])) if dz is None else self.current[2] + dz
         goal = np.array([self.current[0], self.current[1], z])
         self.line(goal, pitch=self._transit_pitch(goal, float(self.current[3])),
                   speed=speed or self.limits.v_descend * 3, adapt=True)
