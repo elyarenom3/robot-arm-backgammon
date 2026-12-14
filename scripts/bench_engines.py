@@ -105,8 +105,14 @@ def main() -> None:
     print("| engine | decisions/s | PR (checker play) | ppg vs baseline (95% CI) | games |")
     print("|---|---|---|---|---|")
     for r in rows:
-        prs = f"{r['pr']:.1f} ({r['decisions']} decisions)" if "pr" in r else "reference"
-        ppg = f"{r['ppg']:+.3f} ({r['ppg_lo']:+.3f} to {r['ppg_hi']:+.3f})" if "ppg" in r else "baseline"
+        if "pr" in r:
+            prs = f"{r['pr']:.1f} ({r['decisions']} decisions)"
+        else:
+            prs = "reference" if r["engine"] == args.reference else "-"
+        if "ppg" in r:
+            ppg = f"{r['ppg']:+.3f} ({r['ppg_lo']:+.3f} to {r['ppg_hi']:+.3f})"
+        else:
+            ppg = "baseline" if r["engine"] == args.baseline else "-"
         print(f"| {r['engine']} | {r['decisions_per_s']:.0f} | {prs} | {ppg} | {r.get('games', '-')} |")
     if args.out:
         out = Path(args.out)
