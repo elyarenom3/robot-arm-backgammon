@@ -100,7 +100,18 @@ def manipulation(turns: list[dict]) -> dict:
         # Whole turns: roll, think, move every checker, check the board.
         "turn_seconds": _spread([t.get("seconds") for t in moved]),
         "seconds_per_checker": _spread([t["seconds"] / t["transfers"] for t in moved if t.get("seconds")]),
+        # Mean seconds per turn in each phase, over the turns that had one.
+        "phases": {k: round(float(np.mean(v)), 2) for k, v in _phases(robot).items()},
     }
+
+
+def _phases(robot: list[dict]) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = {}
+    for t in robot:
+        for k, v in (t.get("phases") or {}).items():
+            out.setdefault(k, []).append(float(v))
+    order = ["cube", "roll", "think", "look", "move", "check"]
+    return {k: out[k] for k in sorted(out, key=lambda k: order.index(k) if k in order else len(order))}
 
 
 def perception(turns: list[dict], session: dict) -> dict:
@@ -205,6 +216,8 @@ def format_report(rec: RunRecord, reference=None, reference_name: str = "") -> s
         out.append(f"| pick and place, per checker | {_sp(m['transfer_seconds'], ' s')} |")
     out.append(f"| whole turn, per checker | {_sp(m['seconds_per_checker'], ' s')} |")
     out.append(f"| whole robot turn | {_sp(m['turn_seconds'], ' s')} |")
+    if m.get("phases"):
+        out.append("| where a turn goes (mean) | " + ", ".join(f"{k} {v:.1f} s" for k, v in m["phases"].items()) + " |")
     out += ["", "## Eyes", "", "| | |", "|---|---|"]
     out.append(f"| human moves read | {pc['human_moves']} |")
     out.append(f"| confidence when I accepted a move | {_sp(pc['confidence'], '', 3)} |")

@@ -32,6 +32,7 @@ import json
 import math
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -103,6 +104,18 @@ class TurnStats:
     place_errors: list[float | None] = field(default_factory=list)  # mm off its target, seen with the arm parked
     transfer_seconds: list[float] = field(default_factory=list)
     helps: int = 0  # times a person had to step in during this turn
+    # Where a turn of mine went, in seconds: cube, roll (dice read too), think, look,
+    # move (every transfer), check (the arm parked, the board looked over).
+    phases: dict[str, float] = field(default_factory=dict)
+
+
+@contextmanager
+def _timed(stats: TurnStats, phase: str):
+    t0 = time.time()
+    try:
+        yield
+    finally:
+        stats.phases[phase] = round(stats.phases.get(phase, 0.0) + time.time() - t0, 3)
 
 
 class GameManager:
@@ -309,12 +322,15 @@ class GameManager:
         t0 = time.time()
         if g.dice is None:
             self.phase = Phase.ROBOT_CUBE
-            if g.match.doubling_allowed() and g.cube.can_double(self.robot_color) and self.robot.should_double(g):
-                if self.robot_double():
+            with _timed(stats, "cube"):
+                doubled = g.match.doubling_allowed() and g.cube.can_double(self.robot_color) \
+                    and self.robot.should_double(g)
+                if doubled and self.robot_double():
                     stats.seconds = time.time() - t0
                     return
             self.phase = Phase.ROBOT_ROLL
-            d = self.robot_roll()
+            with _timed(stats, "roll"):
+                d = self.robot_roll()
             g.roll(*d)
             self.emit("roll", by="robot", dice=list(d))
         stats.dice = tuple(g.dice)
@@ -324,7 +340,8 @@ class GameManager:
             g.play(plays[0])
             self.emit("move", by="robot", play="", text="no move")
             return
-        play = plays[0] if len(plays) == 1 else self.robot.choose_play(g)
+        with _timed(stats, "think"):
+            play = plays[0] if len(plays) == 1 else self.robot.choose_play(g)
         text = format_play(play.submoves)
         stats.play = text
         self.say(f"{g.dice[0]}-{g.dice[1]}. I play {text}.", play=text)
@@ -332,7 +349,8 @@ class GameManager:
         before_w, before_b = self._sides()
         transfers = plan_play(before_w, before_b, self.robot_color, play, self.geom)
         stats.transfers = len(transfers)
-        start_view = self.per.board(self._frame())
+        with _timed(stats, "look"):
+            start_view = self.per.board(self._frame())
         # Reference for spotting hands while I move: the table as it is right now, and
         # the spots I'm about to change myself, which don't count.
         if self._last_img is not None:
@@ -345,7 +363,8 @@ class GameManager:
         results = []
         try:
             try:
-                results = self.table.execute(transfers, executor)
+                with _timed(stats, "move"):
+                    results = self.table.execute(transfers, executor)
             except ManipulationError as e:
                 res_w, res_b = _after(before_w, before_b, self.robot_color, play)
                 self.ask_for_help(f"I fumbled that ({e}). Could you finish {text} for me and press done?",
@@ -356,7 +375,8 @@ class GameManager:
                 stats.transfer_seconds = [round(r.seconds, 3) for r in done]
             g.play(play)
             targets = {id(r.transfer): r.target_xy for r in results or [] if r.target_xy is not None}
-            stats.corrections += self.verify_robot_move(transfers, targets, stats)
+            with _timed(stats, "check"):
+                stats.corrections += self.verify_robot_move(transfers, targets, stats)
         finally:
             self.per.hands.expected = []
         self.dice_xy = []  # the dice haven't moved, but look again before the next roll
