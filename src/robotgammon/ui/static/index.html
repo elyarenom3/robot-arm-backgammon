@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>robotgammon</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <section class="board-wrap">
+      <svg id="board" viewBox="0 0 900 600" role="img" aria-label="The board as the robot sees it"></svg>
+      <div class="status-row">
+        <span id="phase" class="pill">waiting</span>
+        <span id="score"></span>
+        <span id="conn" class="pill off">offline</span>
+      </div>
+    </section>
+
+    <aside>
+      <div id="ask" class="ask hidden">
+        <p id="ask-text"></p>
+        <div id="ask-options" class="options"></div>
+      </div>
+
+      <div class="card">
+        <h2>How I rate it</h2>
+        <div class="meter"><div id="win-bar"></div><span id="win-text">-</span></div>
+        <ol id="ranking" class="ranking"></ol>
+      </div>
+
+      <div class="buttons">
+        <button data-action="done" class="primary">Done</button>
+        <button data-action="double">Double</button>
+        <button data-action="pause" id="pause">Pause</button>
+        <button data-action="resign" class="quiet">Resign</button>
+      </div>
+
+      <div class="card log-card">
+        <h2>Table talk</h2>
+        <ul id="log" class="log"></ul>
+      </div>
+    </aside>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

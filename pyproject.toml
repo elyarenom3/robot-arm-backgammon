@@ -22,6 +22,7 @@ arm = ["pyserial>=3.5", "websockets>=12"]
 td = ["torch>=2.2", "numba>=0.59"]
 learning = ["lerobot>=0.5.2"]
 voice = ["vosk>=0.3.45", "sounddevice>=0.4"]
+commentary = ["anthropic>=2.20"]
 test = ["pytest>=8", "hypothesis>=6.100", "scipy>=1.10"]
 dev = ["robotgammon[engine,vision,arm,td,test]", "ruff>=0.5"]
 

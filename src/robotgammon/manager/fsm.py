@@ -124,6 +124,7 @@ class GameManager:
     # ------------------------------------------------------------------ plumbing
     def emit(self, event: str, **payload) -> None:
         payload.setdefault("phase", self.phase.value)
+        payload.setdefault("robot", self.robot_color.name.lower())
         if self.game is not None:
             payload.setdefault("board", {"white": list(self.game.white), "black": list(self.game.black)})
             payload.setdefault("score", {c.name.lower(): self.game.match.score[c] for c in Color})
@@ -140,6 +141,8 @@ class GameManager:
         self.emit("say", text=text)
 
     def _frame(self):
+        while getattr(self.io, "paused", False):
+            time.sleep(0.2)
         if self.cfg.frame_interval:
             self.table.wait(self.cfg.frame_interval)
         img = self.table.capture()
@@ -297,6 +300,9 @@ class GameManager:
         transfers = plan_play(before_w, before_b, self.robot_color, play, self.geom)
         stats.transfers = len(transfers)
         start_view = self.per.board(self._frame())
+        # Reference for spotting hands while I move: the table as it is right now.
+        if self._last_img is not None:
+            self.per.hands.set_background(self._last_img)
         executor = Executor(self.table.manip, lambda slot, color: self.per.locate(slot, color, start_view),
                             place_tol=self.cfg.place_tol, verify_every=False,
                             place_adjust=self._placement_adjuster(start_view))
@@ -312,7 +318,8 @@ class GameManager:
         stats.corrections += self.verify_robot_move(transfers, targets)
         self.dice_xy = []  # the dice haven't moved, but look again before the next roll
         stats.seconds = time.time() - t0
-        self.emit("move", by="robot", play=text, ranking=self._ranking_payload())
+        self.emit("move", by="robot", play=text, dice=list(stats.dice), before=[list(before_w), list(before_b)],
+                  ranking=self._ranking_payload())
 
     def _ranking_payload(self) -> list:
         out = []
@@ -423,10 +430,12 @@ class GameManager:
         frames_before += frames
         text = format_play(play.submoves)
         stats.play, stats.confidence, stats.frames = text, conf, frames_before
+        before_w, before_b = self._sides()
         g.play(play)
         stats.seconds = time.time() - t0
         self.say(f"You played {text}.", play=text)
-        self.emit("move", by="human", play=text, confidence=round(conf, 4))
+        self.emit("move", by="human", play=text, confidence=round(conf, 4), dice=list(stats.dice),
+                  before=[list(before_w), list(before_b)])
 
     def wait_for_roll_or_double(self):
         """Wait until the human rolls (new dice in the tray) or doubles."""
