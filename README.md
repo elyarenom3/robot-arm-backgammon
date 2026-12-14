@@ -1,5 +1,223 @@
 # robot-arm-backgammon
 
-I want someone to play backgammon against. This is me building that someone.
+I want someone to play backgammon against.
 
-Work in progress. Full write-up coming as the pieces land.
+Not an app. Apps are fine, but I want the clack of checkers, dice bouncing off a tray
+wall, and an opponent sitting across the table who takes a while over a tough
+double and then says something mildly smug about it. My friends have, unreasonably,
+got other things to do. So I'm building the opponent: a small robot arm on the other
+side of a real board, with a camera over the table, that rolls its own dice, moves
+its own checkers, keeps track of everything I do, and plays properly well.
+
+This repo is that robot: the brain, the eyes, the hands, the mouth, and a simulator
+good enough that most of it was built and tested before the arm ever moved a checker.
+
+## What it actually does
+
+You sit on one side of an ordinary backgammon board. On the other side is a
+[Waveshare RoArm-M3](https://www.waveshare.com/wiki/RoArm-M3) with a suction cup
+where its gripper would be, and a camera looks down at the whole table.
+
+- **You** roll your dice into the tray and move your checkers by hand, like a normal
+  person. Nothing to press, though there's a side screen with buttons if you want them.
+- **It** watches. It works out which legal move you played from the overhead camera,
+  even when your hand is in the way or you put a checker down a bit crooked.
+- **It** rolls its own dice: it picks them out of the tray and drops them down a
+  little dice tower, then reads them. A cocked die gets rerolled, same as at a real table.
+- **It** moves its own checkers with the suction cup, hits yours onto the bar, and
+  bears off into its own tray.
+- **It** handles the cube: it offers doubles, takes or drops yours, and knows about the
+  Crawford rule and match scores.
+- **It** talks: what it rolled, what it played, the occasional comment on your move
+  (judged by how much equity you just threw away), out loud and on the side screen.
+- **It** stops if your hand gets near where it's going, and holds still if you press
+  Pause or say "pause".
+
+## How it works (the short version)
+
+**The brain.** The robot plays with [GNU Backgammon](https://www.gnu.org/software/gnubg/)
+at 3-ply, which is far stronger than me and probably than you. I also trained my own
+net by self-play, PureTD style (temporal-difference learning, the way TD-Gammon did it,
+with a few modern tricks). It's the bit I'm proudest of and the bit that's still
+learning. Right now a 256x256 net, after about 770,000 games against itself, beats my
+hand-written heuristic player by roughly 0.9 points a game and loses to gnubg 0-ply by
+0.2 to 0.4. So gnubg drives the robot for now, and the net is the thing I keep
+training.
+
+**The eyes.** One overhead camera. ArUco markers on the board corners tell it exactly
+where the board is, every time it starts, so a nudged tripod costs nothing. A checker
+detector finds the checkers. The fun part is what comes next: it doesn't just count
+them. It knows the position before your turn and the dice you rolled, so it asks
+*which legal move best explains what I'm looking at?* That's a small Bayesian
+estimate over every legal play, plus "you're not finished yet" states, which makes it
+shrug off a missed checker or a hand in the way. It also won't accept a move while
+anything looks like it's still in motion. Dice are read by a little CNN trained
+entirely on rendered images (98.5% on held-out renders, and it flags cocked dice
+rather than guessing), with a classical pip-counting reader as backup.
+
+**The hands.** The RoArm-M3 is a lovely, cheap, slightly floppy arm. It sags under its
+own weight and every joint has a bit of slop, so "go to x, y" lands a millimetre or
+three off, differently in different places. Checkers are 35 mm across and a crowded
+point leaves very little room. So the arm calibrates itself against the camera: it carries
+a checker to a grid of spots, looks where each one really landed, and fits an affine
+model plus a Gaussian-process map of what's left over. It then aims off by however
+much it's going to miss. In simulation that took a 1.6 mm median error down to about
+1 mm, and the real thing gets measured as soon as the arm is clamped down. It also
+approaches every spot the same way (so the slop always settles the same side), swings
+round its own base instead of reaching through it, and checks that every checker
+actually landed where it meant it to.
+
+**The mouth.** A side screen (a web page, so any tablet or laptop on the network
+works) shows the board, the dice, what the robot thinks of its options, and big
+buttons for Done, Double and Pause. The robot speaks through whatever text-to-speech
+the machine has, and can listen for a handful of words ("done", "double", "pause",
+"take", "drop") with an offline speech model. Run it with `--llm` and an API key and a
+language model rewrites its comments so they're less repetitive. Without one, it uses its own
+templates and is merely a bit dry.
+
+**The simulator.** Most of this was built against a simulated table: a simulated arm
+that sags and sticks like the real one, a physics-ish world where dropped checkers
+slide off neighbours and dice land cocked against the tray wall, a renderer that
+draws what the overhead camera would see, and a simulated human who rolls, moves
+(sometimes stopping halfway to think), doubles and answers questions. Full games run
+end to end: robot against simulated human, camera in the loop, zero misread moves
+in the games I've run.
+
+## Try it without a robot
+
+```bash
+pip install -e '.[dev]'
+
+robotgammon play                      # play the engine in the terminal
+robotgammon sim --ui                  # watch the robot play a simulated human; side screen on :8765
+robotgammon report runs/sim           # how that went: arm, camera, dice, help needed, your PR
+robotgammon duel gnubg:0 heuristic    # engines against each other, with paired dice
+```
+
+There's a ROS 2 version of the whole robot too, which runs the same code wrapped in
+nodes. It's in [ros2/](ros2/README.md), with a Docker image that plays a full
+simulated game.
+
+## Running the real thing
+
+What I'm using:
+
+- Waveshare RoArm-M3 (USB serial or its own Wi-Fi), clamped to the table
+- a small vacuum pump, solenoid valve and pressure sensor on a microcontroller
+  ([wiring](hardware/wiring.md), [firmware](hardware/firmware/vacuum)), feeding a 15 mm
+  bellows suction cup
+- an overhead USB camera, 1080p, on a stand looking straight down
+- an ordinary board (37 mm points) with four ArUco markers on its corners
+- a printed dice tower and dice tray beside the arm, and a printed tray for its
+  borne-off checkers ([hardware](hardware/README.md), with the full parts list)
+- flat-pipped casino dice (suction cups and drilled pips don't get on)
+
+Then calibrate once and play:
+
+```bash
+robotgammon rig sheets                  # corner markers and the ChArUco board, to print
+robotgammon rig camera --capture 20     # wave the ChArUco board under the camera
+robotgammon rig arm                     # the arm calibrates itself with a checker
+robotgammon rig check                   # quick accuracy check (refit if it's drifted)
+robotgammon rig play --length 5         # a 5-point match
+```
+
+`rig play` serves the side screen on your network, speaks if it can, and saves the
+match as `.sgf` and `.mat` (so gnubg can tell you everything you did wrong) plus a
+turn-by-turn log of what the robot saw and how sure it was. After each game it tells
+you your PR and puts your three most expensive moves on the side screen, which is
+either useful or rude depending on how the game went.
+
+`robotgammon report runs/rig` turns a session's logs into the numbers I care about:
+how often the arm picked a checker first try, how far off it put them down (measured
+by the camera with the arm out of the way), how long a checker and a turn take, how
+often the dice landed cocked, how often somebody had to step in and how long between
+those, a chi-square test on every die the tower has produced, and your PR per game
+with your worst moves.
+
+If you fit the arm's own jaw, it can also learn to roll its dice by imitation, with
+suction as the safety net: [docs/dice-skill.md](docs/dice-skill.md).
+
+## How good is it, so far
+
+Everything below is measured, and all of it is in simulation, because the real arm
+hasn't played yet. The real numbers will replace these as they come in.
+
+**The eyes** (`scripts/bench_perception.py`: 300 rendered positions, six camera
+poses, checkers put down up to 2.5 mm crooked):
+
+| | |
+|---|---|
+| each point's checker count right | 97.6% |
+| whole board right, counting what it sees | 49.7% |
+| whole board right, asking "which legal move was that?" | 99.3% |
+| dice read right (300 throws) | 96.0%, and 0 read wrong |
+| cocked dice caught | 94.0% |
+
+That middle pair is the whole argument for the Bayesian bit. Counting checkers gets
+nearly every point right, but a board has 26 places to get wrong, so the count is
+only exactly right half the time. Knowing which moves were legal gets it to 99.3%,
+and the two it missed it was unsure about (confidence 0.18 and 0.30), so it would
+have asked rather than guessed. The dice reader never misreads a flat die. When it's
+unsure it rerolls, which costs a few seconds, not a game.
+
+**The brain** (`scripts/bench_engines.py`: 1000 money games each against gnubg
+0-ply, paired dice, no cube; PR is the average error per move times 500, scored by
+gnubg 3-ply, and lower is better. World-class humans are around 3 to 4):
+
+| engine | decisions a second | PR | points a game against gnubg 0-ply |
+|---|---|---|---|
+| gnubg 3-ply (what the robot plays) | 6.5 | (the reference) | +0.02 (-0.12 to +0.15), 300 games |
+| gnubg 2-ply | 23 | 0.2 | +0.01 (-0.07 to +0.08) |
+| gnubg 1-ply | 310 | 0.7 | +0.01 (-0.07 to +0.08) |
+| my TD net | 1940 | 10.9 | -0.25 (-0.33 to -0.17) |
+| my heuristic player | 2570 | 20.8 | -1.14 (-1.21 to -1.06) |
+
+gnubg's higher plies don't measurably beat its own 0-ply over 1000 games. Its 0-ply
+is already very good, and the gap is smaller than the noise. My net is a long way
+behind. I haven't got wildbg running yet (it wants Rust), so it isn't in the table.
+
+**The hands, and the whole game.** In a simulated 1-point match the arm made 62
+checker moves: every pick worked first time, and they landed 1.0 mm off on average,
+2.1 mm at worst (95th percentile). In the last full ROS game (44 turns), the robot
+took about a minute per turn including rolling, and needed nobody's help. The tower's
+88 dice passed a chi-square test (p = 0.69). The simulated human had a PR of 1.5,
+which is suspicious, because it's an engine in a human costume.
+
+**Rolling dice by imitation** has its own write-up: [docs/dice-skill.md](docs/dice-skill.md).
+The scripted jaw gets 88% of dice down the tower on its own, and the suction fallback
+gets the rest.
+
+## Where things are
+
+```
+src/robotgammon/
+  core/         board, legal moves, match play, cube, gnubg IDs, match equity
+  engine/       gnubg, wildbg, a heuristic player, bear-off database
+  td/           my self-play trainer and its net
+  arm/          RoArm-M3 protocol and driver, kinematics, motion, sag model, simulated arm, vacuum
+  calibration/  camera calibration, the arm's error model, the calibration routine
+  manip/        turning a move into picks and places, and checking each one
+  perception/   board finder, checker detector, dice and cube readers, hand watcher, board-state estimator, renderer
+  manager/      the game itself: whose turn, what to watch for, when to ask for help
+  sim/          simulated world, arm, human, and full simulated sessions
+  ui/           side screen, speech, commentary, the post-game report
+  eval/         engine duels, error rates and PR, session reports
+  rig/          config, geometry, and the real-rig commands
+  learning/     the learned dice skill, its safety gate, and LeRobot datasets
+ros2/           the ROS 2 nodes (they wrap the above; nothing above imports ROS)
+docs/           longer write-ups (rolling dice by imitation)
+scripts/        training the TD net and the dice CNN, fitting the camera's confusion model, benchmarks, rendering the parts
+configs/        rig.yaml: board size, where everything sits, the arm's mount
+hardware/       printed parts (OpenSCAD), parts list, wiring, vacuum controller firmware
+```
+
+## Status
+
+Software: playing full games in simulation, every part tested (`pytest`), and the
+same in ROS 2. The real rig code is written and runs against the simulated arm, and
+the printed parts are designed, but the physical arm hasn't played its first real game
+yet. That's next. After that: real demos for the dice skill, and more training for
+my net until it stops losing to gnubg.
+
+If it ever beats me, I'll pretend I let it.
