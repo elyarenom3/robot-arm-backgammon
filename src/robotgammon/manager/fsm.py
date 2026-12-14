@@ -120,6 +120,9 @@ class GameManager:
         self.turns: list[TurnStats] = []
         self.game: Game | None = None
         self._last_img = None
+        ctl = getattr(getattr(table, "manip", None), "ctl", None)
+        if ctl is not None and hasattr(ctl, "on_blocked"):
+            ctl.on_blocked = self._arm_blocked
 
     # ------------------------------------------------------------------ plumbing
     def emit(self, event: str, **payload) -> None:
@@ -309,22 +312,27 @@ class GameManager:
         transfers = plan_play(before_w, before_b, self.robot_color, play, self.geom)
         stats.transfers = len(transfers)
         start_view = self.per.board(self._frame())
-        # Reference for spotting hands while I move: the table as it is right now.
+        # Reference for spotting hands while I move: the table as it is right now, and
+        # the spots I'm about to change myself, which don't count.
         if self._last_img is not None:
             self.per.hands.set_background(self._last_img)
+        self.per.hands.expected = [self.geom.pose(s).xy() for t in transfers for s in (t.src, t.dst)]
         executor = Executor(self.table.manip, lambda slot, color: self.per.locate(slot, color, start_view),
                             place_tol=self.cfg.place_tol, verify_every=False,
                             place_adjust=self._placement_adjuster(start_view))
         results = []
         try:
-            results = self.table.execute(transfers, executor)
-        except ManipulationError as e:
-            res_w, res_b = _after(before_w, before_b, self.robot_color, play)
-            self.ask_for_help(f"I fumbled that ({e}). Could you finish {text} for me and press done?",
-                              expected=(res_w, res_b))
-        g.play(play)
-        targets = {id(r.transfer): r.target_xy for r in results or [] if r.target_xy is not None}
-        stats.corrections += self.verify_robot_move(transfers, targets)
+            try:
+                results = self.table.execute(transfers, executor)
+            except ManipulationError as e:
+                res_w, res_b = _after(before_w, before_b, self.robot_color, play)
+                self.ask_for_help(f"I fumbled that ({e}). Could you finish {text} for me and press done?",
+                                  expected=(res_w, res_b))
+            g.play(play)
+            targets = {id(r.transfer): r.target_xy for r in results or [] if r.target_xy is not None}
+            stats.corrections += self.verify_robot_move(transfers, targets)
+        finally:
+            self.per.hands.expected = []
         self.dice_xy = []  # the dice haven't moved, but look again before the next roll
         stats.seconds = time.time() - t0
         self.emit("move", by="robot", play=text, dice=list(stats.dice), before=[list(before_w), list(before_b)],
@@ -592,6 +600,25 @@ class GameManager:
             if ans == o:
                 return c.play
         return None
+
+    def _arm_blocked(self) -> bool:
+        """The arm has been held up for a while by something in its path. Usually that's
+        a hand that will move, but it can be a checker knocked into the way or a die
+        that bounced out of the tray, which never will. Ask, and if the human says the
+        way is clear, take the table as it looks now as the new normal."""
+        prev = self.phase
+        self.phase = Phase.WAIT_HELP
+        text = "Something has been in my way for a while. Could you clear my path and press done?"
+        # Mid-move the board is half way between two positions, so no expected board.
+        self.emit("help", text=text, expected=None)
+        ans = self.io.ask(text, ["done"])
+        self.phase = prev
+        if ans != "done":
+            return False
+        img = self.table.capture()
+        if img is not None:
+            self.per.hands.set_background(img)
+        return True
 
     def ask_for_help(self, text: str, expected: tuple | None = None) -> None:
         """Stop and ask the human to sort something out by hand. `expected` is the

@@ -99,12 +99,13 @@ class SimHuman:
         return options[0] if options else None
 
     def fix_board(self) -> None:
-        """The robot asked for a hand: put every checker where the game says it is."""
+        """The robot asked for a hand: put every checker where the game says it is (if
+        it said), and get my hands out of the way."""
+        self.world.hands = []
         if self._expected is None:
             return
         w, b = self._expected
         self.world.set_position(w, b, sloppiness=self.world.human_sloppiness * 0.5)
-        self.world.hands = []
         self.stats["fixes"] += 1
 
     # ------------------------------------------------------------------ one frame

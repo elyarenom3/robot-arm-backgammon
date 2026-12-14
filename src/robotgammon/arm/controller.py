@@ -9,6 +9,8 @@ so the layers above only ever think in board millimetres.
 from __future__ import annotations
 
 import math
+import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -87,9 +89,18 @@ class ArmController:
     is_clear: Callable[[np.ndarray], bool] | None = None
     paused: Callable[[], bool] | None = None  # the human pressed pause: hold still until resumed
     pause_timeout: float = 30.0
+    # Called when something has blocked my path for pause_timeout. True means the human
+    # says carry on (the callback has dealt with whatever it was); anything else stops me.
+    on_blocked: Callable[[], bool] | None = None
     roll: float = 0.0
     current: np.ndarray | None = None  # board x, y, z, pitch of the last command
-    log: list[tuple[str, tuple]] = field(default_factory=list)
+    # Board xyz of my recent commands, newest last, plus where the arm really was after a
+    # hold. The camera sees the arm a little behind its commands (frame latency, and the
+    # arm lagging its setpoints), so masking the arm out of an image wants all of these.
+    trail: deque = field(default_factory=lambda: deque(maxlen=120))
+    # Board xy of whatever is_clear last found in my way (its caller fills this in).
+    blocked_by: list = field(default_factory=list)
+    log: list[tuple] = field(default_factory=list)
 
     @staticmethod
     def from_config(cfg: RigConfig, driver: ArmDriver, mount=None, **kw) -> ArmController:
@@ -183,6 +194,7 @@ class ArmController:
         fx, fy, fz = self.firmware_command(p, pitch)
         self.driver.move_to(fx, fy, fz, pitch, self.roll, gripper)
         self.current = np.array([p[0], p[1], p[2], pitch], float)
+        self.trail.append(self.current[:3].copy())
 
     # ------------------------------------------------------------------ joint-space legs
     def approach_joints(self, target, pitch: float) -> tuple[dict, dict]:
@@ -218,6 +230,7 @@ class ArmController:
             q = {j: q_from[j] + s * (q_to[j] - q_from[j]) for j in APPROACH_JOINTS}
             fx, fy, fz, fp = FW_KIN.fk(q["base"], q["shoulder"], q["elbow"], q["wrist"])
             self.driver.move_to(fx, fy, fz, fp, self.roll, None)
+            self.trail.append(self._board_of_joints(q)[0])
         b, pitch = self._board_of_joints(q_to)
         self.current = np.array([b[0], b[1], b[2], pitch])
 
@@ -234,28 +247,51 @@ class ArmController:
         tx, ty, tz = self.kin.tool_from_firmware(fb.x, fb.y, fb.z, fb.pitch)
         b = self.mount.arm_to_board([tx, ty, tz])
         self.current = np.array([b[0], b[1], b[2], fb.pitch])
+        self.trail.append(self.current[:3].copy())
         return self.current
+
+    def recent_positions(self, seconds: float = 0.5) -> np.ndarray:
+        """Board xyz of the commands I streamed in the last `seconds` of arm time (I
+        stream at limits.rate_hz, so that's a count, whatever the clock), newest last.
+        Empty before the first command."""
+        n = max(1, int(round(seconds * self.limits.rate_hz)))
+        recent = list(self.trail)[-n:]
+        return np.array(recent, float).reshape(-1, 3)
+
+    def _hold(self) -> None:
+        """Stop, and remember where the arm actually stopped: that's short of my last
+        command, and it's what the camera will see while I wait."""
+        self.driver.hold()
+        b = self.measured()
+        self.trail.append(np.asarray(b, float))
 
     # ------------------------------------------------------------------ paths
     def _check_clear(self, path_xy: np.ndarray) -> None:
         if self.paused is not None and self.paused():
             # Asked to stop: hold where I am for as long as it takes.
-            self.driver.hold()
+            self._hold()
             self.log.append(("user pause", tuple(path_xy[-1])))
             while self.paused():
                 self.driver.wait(0.1)
         if self.is_clear is None or self.is_clear(path_xy):
             return
-        self.driver.hold()
-        self.log.append(("pause", tuple(path_xy[-1])))
-        waited = 0.0
-        while waited < self.pause_timeout:
-            self.driver.wait(0.1)
-            waited += 0.1
+        self._hold()
+        self.log.append(("pause", tuple(path_xy[-1]), [tuple(np.round(b, 0)) for b in self.blocked_by]))
+        while True:
+            # Each look costs a camera frame on top of the wait, so I count wall time
+            # too; the simulated arm's wait doesn't sleep, so I count waits as well.
+            waited, t0 = 0.0, time.monotonic()
+            while waited < self.pause_timeout and time.monotonic() - t0 < self.pause_timeout:
+                self.driver.wait(0.1)
+                waited += 0.1
+                if self.is_clear(path_xy):
+                    self.log.append(("resume", (waited,)))
+                    return
+            if self.on_blocked is None or self.on_blocked() is not True:
+                raise SafetyPause("hand in the workspace")
+            self.log.append(("blocked, told to carry on", tuple(path_xy[-1])))
             if self.is_clear(path_xy):
-                self.log.append(("resume", (waited,)))
                 return
-        raise SafetyPause("hand in the workspace")
 
     def line(self, goal, pitch: float | None = None, speed: float | None = None, adapt: bool = False) -> None:
         """Straight line from the last command to goal (board frame), streamed.

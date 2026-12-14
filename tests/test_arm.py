@@ -171,7 +171,7 @@ def test_unreachable_and_safety_pause():
 
     ctl2 = _controller(SimArm(), is_clear=clear)
     ctl2.move_to(np.array([200.0, 100.0, 30.0]), descend=False)
-    assert any(kind == "pause" for kind, _ in ctl2.log)
+    assert any(e[0] == "pause" for e in ctl2.log)
     ctl3 = _controller(SimArm(), is_clear=lambda path: False, pause_timeout=0.3)
     with pytest.raises(SafetyPause):
         ctl3.move_to(np.array([200.0, 100.0, 30.0]))

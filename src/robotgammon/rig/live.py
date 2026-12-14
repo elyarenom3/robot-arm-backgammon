@@ -71,19 +71,25 @@ def connect_vacuum(spec: str, transport) -> Vacuum:
 
 
 def arm_mask(cam: BoardCamera, shape, tip_xyz, base_xy, shoulder_h: float, width_mm: float = 110.0) -> np.ndarray:
-    """Pixels the arm itself covers right now: a thick band from the cup up the tool
-    and along the forearm to the shoulder. The hand watcher ignores these, so the arm
-    never mistakes itself for a hand."""
+    """Pixels the arm itself covers: a thick band from the cup up the tool and along
+    the forearm to the shoulder. The hand watcher ignores these, so the arm never
+    mistakes itself for a hand. tip_xyz can be several tips (where the arm has been
+    lately), and I mask all of them, a few centimetres apart at most."""
     import cv2
 
-    tip = np.asarray(tip_xyz, float)
-    pts = np.array([tip, tip + np.array([0.0, 0.0, 120.0]), [base_xy[0], base_xy[1], shoulder_h + 120.0]])
-    px = cam.project(pts)
-    probe = cam.project(np.array([tip, tip + np.array([width_mm, 0.0, 0.0])]))
-    w = max(3, int(np.linalg.norm(probe[1] - probe[0])))
+    tips = np.atleast_2d(np.asarray(tip_xyz, float))
+    keep = [tips[-1]]
+    for t in tips[-2::-1]:
+        if np.linalg.norm(t - keep[-1]) > 30.0:
+            keep.append(t)
     mask = np.zeros(shape[:2], np.uint8)
-    cv2.polylines(mask, [px.astype(np.int32)], False, 255, thickness=w)
-    cv2.circle(mask, tuple(px[0].astype(int)), w, 255, -1)
+    for tip in keep:
+        pts = np.array([tip, tip + np.array([0.0, 0.0, 120.0]), [base_xy[0], base_xy[1], shoulder_h + 120.0]])
+        px = cam.project(pts)
+        probe = cam.project(np.array([tip, tip + np.array([width_mm, 0.0, 0.0])]))
+        w = max(3, int(np.linalg.norm(probe[1] - probe[0])))
+        cv2.polylines(mask, [px.astype(np.int32)], False, 255, thickness=w)
+        cv2.circle(mask, tuple(px[0].astype(int)), w, 255, -1)
     return mask
 
 
@@ -169,10 +175,15 @@ def build_live_rig(cfg: RigConfig, arm: str, vacuum: str, calib_dir: Path = CALI
     return attach_camera(rig, use_cnn=use_cnn)
 
 
-def attach_camera(rig: LiveRig, use_cnn: bool = True, watch_hands: bool = True) -> LiveRig:
+def attach_camera(rig: LiveRig, use_cnn: bool = True, watch_hands: bool = True,
+                  mask_seconds: float = 0.5) -> LiveRig:
     """Find the board in the camera, build perception on it and hook the hand watcher
     into the arm. Needs rig.table and rig.intr; the simulator tests call this with a
-    rendering table, which is how the real calibration path gets exercised without a rig."""
+    rendering table, which is how the real calibration path gets exercised without a rig.
+
+    mask_seconds: how far behind its commands the arm can show up in a frame (camera
+    latency plus the arm trailing its setpoints). Too short and the arm sees itself as
+    a hand in its own way, holds, and never moves again."""
     from ..perception.pipeline import Perception
 
     ctl = rig.ctl
@@ -182,16 +193,32 @@ def attach_camera(rig: LiveRig, use_cnn: bool = True, watch_hands: bool = True) 
     per = Perception(rig.geom, rig.cam, use_cnn=use_cnn)
     rig.perception = per
     if watch_hands:
-        shape = (int(rig.intr.size[1]), int(rig.intr.size[0]))
-        mount = ctl.mount
-
-        def current_mask():
-            if ctl.current is None:
-                return None
-            return arm_mask(rig.cam, shape, ctl.current[:3], mount.base_xy, mount.shoulder_height)
-
-        ctl.is_clear = per.hands.make_is_clear(rig.table.capture, current_mask)
+        watch_for_hands(ctl, per.hands, rig.cam, rig.table.capture, mask_seconds)
     return rig
+
+
+def watch_for_hands(ctl, hands, cam: BoardCamera, capture, mask_seconds: float = 0.5) -> None:
+    """Make the arm look before it moves: ctl.is_clear grabs a frame and asks the hand
+    watcher, with the arm itself (wherever it has been lately) masked out."""
+    shape = (int(cam.intr.size[1]), int(cam.intr.size[0]))
+    mount = ctl.mount
+
+    def current_mask():
+        tips = ctl.recent_positions(mask_seconds)
+        if len(tips) == 0:
+            return None
+        return arm_mask(cam, shape, tips, mount.base_xy, mount.shoulder_height)
+
+    look = hands.make_is_clear(capture, current_mask)
+
+    def is_clear(path_xy: np.ndarray) -> bool:
+        ok = look(path_xy)
+        # Say what's in the way, so a hold can be explained (and a false one debugged).
+        ctl.blocked_by = [] if ok else [r.mean(axis=0) for r in hands.last_regions
+                                        if not hands.path_clear(path_xy, [r])]
+        return ok
+
+    ctl.is_clear = is_clear
 
 
 # ---------------------------------------------------------------------- calibration on the real rig

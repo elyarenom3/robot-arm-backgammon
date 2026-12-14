@@ -182,3 +182,31 @@ def test_robot_asks_when_every_roll_looks_cocked(rig):
     said = " ".join(t for _, t in mgr.io.transcript)
     assert "lay both dice flat" in said and "What do they say?" in said
     assert not any(d.cocked for d in rig.world.dice)
+
+
+def test_robot_asks_when_its_path_stays_blocked(rig):
+    """Something that never moves (a checker knocked into the way, a die out of the
+    tray) used to end the match once the interlock timed out. Now the robot asks
+    for the way to be cleared and carries on."""
+    mgr, human, table, rig = make_sim_session(seed=6, perception="oracle", rig=rig)
+    ctl, world = rig.ctl, rig.world
+    old_timeout = ctl.pause_timeout
+    ctl.pause_timeout = 0.5
+    ctl.is_clear = lambda path: not world.hands
+    blocked = {"done": False}
+
+    def block(event, payload):
+        if event == "say" and "I play" in payload.get("text", "") and not blocked["done"]:
+            blocked["done"] = True
+            world.hands = [np.array([[0.0, 0.0], [500.0, 0.0], [500.0, 400.0], [0.0, 400.0]])]
+
+    mgr.listeners.append(block)
+    try:
+        result = play_sim_match(mgr, human, table, length=1)
+    finally:
+        ctl.pause_timeout = old_timeout
+        ctl.is_clear = None
+    assert blocked["done"] and result.games == 1
+    said = " ".join(t for _, t in mgr.io.transcript)
+    assert "in my way" in said
+    assert any(e[0] == "blocked, told to carry on" for e in ctl.log)

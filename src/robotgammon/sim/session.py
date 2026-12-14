@@ -196,13 +196,17 @@ def make_sim_session(seed: int = 0, robot_engine=None, human_engine=None, percep
     if perception == "render":
         from ..perception.pipeline import Perception
         from ..perception.render import Renderer
+        from ..rig.live import watch_for_hands
 
         renderer = Renderer(geom)
         per = Perception(geom, renderer.cam, use_cnn=use_cnn)
         table = SimTable(rig, human, renderer, seed=seed)
+        # The arm looks before it moves, through the rendered camera, like the real one.
+        watch_for_hands(rig.ctl, per.hands, renderer.cam, table.capture)
     else:
         per = OraclePerception(rig.world, geom, miss_rate=miss_rate, seed=seed)
         table = SimTable(rig, human, None, seed=seed)
+        rig.ctl.is_clear = None
     cfg = config or ManagerConfig(robot_color=robot_color)
     log = MatchLog(length=0, white_name="robot" if robot_color is Color.WHITE else "human",
                    black_name="human" if robot_color is Color.WHITE else "robot")

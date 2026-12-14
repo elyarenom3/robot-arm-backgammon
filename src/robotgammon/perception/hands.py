@@ -2,8 +2,11 @@
 
 During the robot's turn nothing on the table should change except what the arm does.
 I keep a background frame from the moment the arm started, and anything that differs
-from it by a lot, outside the arm's own footprint, counts as an intrusion. A hand
-within `dilation` mm of the arm's planned path pauses the arm (ArmController.is_clear).
+from it by a lot, outside the arm's own footprint and the spots it is moving checkers
+from and to (`expected`), counts as an intrusion. A hand within `dilation` mm of the
+arm's planned path pauses the arm (ArmController.is_clear). Without `expected`, two
+checkers taken off one point and put on the next one along add up to a hand-sized
+change that never goes away, and the arm waits for it forever.
 
 While the human moves, the question is different: is a hand over the board right now?
 Moved checkers change the picture for good, so there I keep the reference rolling:
@@ -42,6 +45,11 @@ class HandWatcher:
         self._prev: np.ndarray | None = None
         self._still = 0
         self.last_regions: list[np.ndarray] = []
+        # Board xy of the spots the robot itself is changing this turn, and how far round
+        # each one a change is still mine (a checker's radius, plus where it really sat).
+        self.expected: list = []
+        self.expected_radius = 30.0
+        self._expected_cache: tuple | None = None
 
     def _px_per_mm(self) -> float:
         """Image scale at hand height, near the middle of the view."""
@@ -90,6 +98,8 @@ class HandWatcher:
         if ignore_mask is not None:
             ig = cv2.resize(ignore_mask, (mask.shape[1], mask.shape[0]), interpolation=cv2.INTER_NEAREST)
             mask[ig > 0] = 0
+        if len(self.expected):
+            mask[self._expected_mask(mask.shape) > 0] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
         # A hand over a board of similar colours breaks into pieces; close the gaps
         # (about 25 mm) so the pieces count as one hand.
@@ -103,6 +113,22 @@ class HandWatcher:
             px = c.reshape(-1, 2).astype(np.float64) / self.scale
             out.append(self.cam.pixel_to_board(px, self.hand_height)[:, :2])
         self.last_regions = out
+        return out
+
+    def _expected_mask(self, shape) -> np.ndarray:
+        """The `expected` spots as a mask at working scale. Each is drawn at the board and
+        at the top of a three-high stack, so parallax doesn't leave a crescent outside."""
+        spots = np.asarray(self.expected, float).reshape(-1, 2)
+        key = (shape, self.expected_radius, spots.round(1).tobytes())
+        if self._expected_cache is not None and self._expected_cache[0] == key:
+            return self._expected_cache[1]
+        out = np.zeros(shape, np.uint8)
+        for x, y in spots:
+            for z in (0.0, 35.0):
+                c, e = self.cam.project(np.array([[x, y, z], [x + self.expected_radius, y, z]]))
+                r = int(np.ceil(np.linalg.norm(e - c) * self.scale))
+                cv2.circle(out, tuple(int(round(v)) for v in c * self.scale), r, 255, -1)
+        self._expected_cache = (key, out)
         return out
 
     def path_clear(self, path_xy: np.ndarray, regions: list[np.ndarray] | None = None) -> bool:

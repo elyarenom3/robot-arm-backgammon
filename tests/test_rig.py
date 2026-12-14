@@ -40,6 +40,80 @@ def test_arm_mask_covers_the_arm_and_nothing_else():
     assert 0.01 < (mask > 0).mean() < 0.25
 
 
+def test_arm_seen_behind_its_commands_is_not_a_hand():
+    """Frames show the arm a little behind my last command (camera latency, and the arm
+    trailing its setpoints). Masking only the commanded pose, the arm found itself in
+    its own way, held, and since it then never moved the mask never caught up: the
+    ROS game sat there until the interlock gave up. The mask has to cover where the
+    arm has been lately, and after a hold, where it actually stopped."""
+    pytest.importorskip("cv2")
+    from robotgammon.perception.hands import HandWatcher
+    from robotgammon.perception.render import Renderer
+    from robotgammon.rig.live import arm_mask, watch_for_hands
+    from robotgammon.sim.rig import build_sim_rig
+
+    sim = build_sim_rig(seed=0, calibrate_arm=False)
+    renderer = Renderer(sim.geom)
+    rng = np.random.default_rng(0)
+    ctl = sim.ctl
+    ctl.park()
+    hands = HandWatcher(renderer.cam)
+    hands.set_background(renderer.render(sim.world.snapshot(), rng=rng))
+
+    a = np.array([120.0, 200.0, 40.0])
+    ctl.move_to(a)
+    frame = renderer.render(sim.world.snapshot(), rng=rng)  # the camera still shows the arm here...
+    ctl.line(a + [150.0, 0.0, 0.0])                         # ...while it has been told to go on
+    ahead = np.array([[270.0, 200.0], [100.0, 120.0]])      # and next it turns back
+
+    w, h = renderer.cam.intr.size
+    only_last = arm_mask(renderer.cam, (h, w), ctl.current[:3], ctl.mount.base_xy, ctl.mount.shoulder_height)
+    assert not hands.path_clear(ahead, hands.regions(frame, only_last))  # the old mask: stuck
+
+    watch_for_hands(ctl, hands, renderer.cam, lambda: frame)
+    assert ctl.is_clear(ahead)
+
+    # After a hold the arm is wherever it got to (here: back at a, short of my last
+    # command), and that's what the trail ends on. This arm is uncalibrated, so where
+    # it says it is is a few mm off.
+    commanded = ctl.current[:3].copy()
+    sim.arm.move_to(*ctl.firmware_command(a, ctl.pitch_for(a)), ctl.pitch_for(a))
+    ctl._hold()
+    stopped = ctl.recent_positions(0.5)[-1]
+    assert np.linalg.norm(stopped - a) < 15.0 and np.linalg.norm(stopped - commanded) > 100.0
+
+
+def test_a_blocked_arm_asks_before_giving_up():
+    from robotgammon.arm.controller import SafetyPause
+    from robotgammon.sim.rig import build_sim_rig
+
+    sim = build_sim_rig(seed=0, calibrate_arm=False)
+    ctl = sim.ctl
+    ctl.park()
+    ctl.pause_timeout = 0.5
+    state = {"clear": False, "asked": 0}
+    ctl.is_clear = lambda path: state["clear"]
+
+    def asked() -> bool:
+        state["asked"] += 1
+        state["clear"] = True  # they moved whatever it was
+        return True
+
+    ctl.on_blocked = asked
+    goal = np.array([150.0, 200.0, 40.0])
+    ctl.move_to(goal)
+    assert state["asked"] == 1
+    assert np.linalg.norm(sim.world.tip() - goal) < 5.0
+
+    state["clear"] = False
+    ctl.on_blocked = lambda: False  # they said no
+    with pytest.raises(SafetyPause):
+        ctl.move_to(np.array([300.0, 200.0, 40.0]))
+    ctl.on_blocked = None  # nobody to ask
+    with pytest.raises(SafetyPause):
+        ctl.move_to(np.array([300.0, 200.0, 40.0]))
+
+
 def test_pause_is_immediate_and_holds_the_arm():
     from robotgammon.manager.interaction import HumanEvent, QueueInteraction
     from robotgammon.sim.rig import build_sim_rig
