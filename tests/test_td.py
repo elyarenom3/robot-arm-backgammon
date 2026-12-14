@@ -77,3 +77,36 @@ def test_net_engine_ranks_all_plays_at_0_and_1_ply(tmp_path):
             ranked = eng.rank_plays(pos, (4, 4))
             assert {m.play.result for m in ranked} == {p.result for p in legal_plays(pos, 4, 4)}
         assert 0 <= eng.evaluate(Position.initial()).win <= 1
+
+
+def test_epsilon_is_the_share_of_random_decisions(monkeypatch):
+    import robotgammon.td.trainer as trainer_mod
+    from robotgammon.td.trainer import TrainConfig, Trainer
+
+    def off_greedy_share(eps: float) -> float:
+        tr = Trainer(TrainConfig(hidden=(16,), games_per_round=32, epsilon=eps, epsilon_end=eps, max_turns=40))
+        clean, counts = [], [0, 0]
+        real_equity, real_argmax = trainer_mod.equity, tr._group_argmax
+
+        def spy_equity(p):
+            e = real_equity(p)
+            clean.append(e.cpu().numpy())
+            return e
+
+        def spy_argmax(group, eq, n):
+            chosen = real_argmax(group, eq, n)
+            if len(clean[-1]) == len(eq):  # a move choice, not an exact backup
+                greedy = real_argmax(group, clean[-1], n)
+                many = np.bincount(group, minlength=n) > 1
+                counts[0] += int(np.sum(chosen[many] != greedy[many]))
+                counts[1] += int(np.sum(many))
+            return chosen
+
+        monkeypatch.setattr(trainer_mod, "equity", spy_equity)
+        monkeypatch.setattr(tr, "_group_argmax", spy_argmax)
+        tr.play_round()
+        return counts[0] / max(1, counts[1])
+
+    assert off_greedy_share(0.0) == 0.0
+    assert off_greedy_share(0.05) < 0.08  # about 5%, less the times the random pick is the best one
+    assert off_greedy_share(1.0) > 0.5

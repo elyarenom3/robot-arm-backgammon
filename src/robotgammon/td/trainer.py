@@ -130,7 +130,12 @@ class Trainer:
             probs = self.value_after(after)
             eq = equity(probs).cpu().numpy()
             if eps > 0:
-                eq = eq + (self.rng.random(m) < eps) * self.rng.random(m) * 10.0
+                # epsilon-greedy per decision: a game that explores this turn picks one
+                # of its legal moves at random (the bonus dwarfs any equity). I used to
+                # roll the dice per candidate move instead, which with ~20 candidates
+                # made most moves random, not 5% of them.
+                explore = self.rng.random(len(idx)) < eps
+                eq = eq + explore[owner] * self.rng.random(m) * 10.0
             best = self._group_argmax(owner, eq, len(idx))
             chosen = after[best]
             positions.append(starts.copy())
