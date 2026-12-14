@@ -90,7 +90,7 @@ class SerialTransport(Transport):
             except queue.Empty:
                 break
         self.send(cmd)
-        prefix = '{"T":%d' % reply_type
+        prefix = f'{{"T":{reply_type}'
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
@@ -129,7 +129,7 @@ class WifiTransport(Transport):
     def query(self, cmd: dict, reply_type: int, timeout: float = 1.0) -> dict:
         # After every command the arm rebroadcasts its last report, so I drain the
         # backlog, send, and keep the *last* matching reply once the link goes quiet.
-        prefix = '{"T":%d' % reply_type
+        prefix = f'{{"T":{reply_type}'
         for _ in range(2):
             while self._recv(0) is not None:
                 pass
