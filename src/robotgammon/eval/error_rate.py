@@ -75,7 +75,7 @@ def score_game(game: Game, reference: Engine, color=None) -> ErrorReport:
     from ..core.match import MatchState
 
     report = ErrorReport()
-    replay = Game(match=MatchState(length=game.match.length, jacoby=game.match.jacoby))
+    replay = Game(match=MatchState(length=game.match.length, jacoby=game.match.jacoby, use_cube=game.match.use_cube))
     replay.match.score = list(game.match.score)
     for a in game.actions:
         if a.kind is ActionKind.ROLL:
