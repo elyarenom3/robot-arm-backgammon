@@ -178,6 +178,7 @@ gnubg 3-ply, and lower is better. World-class humans are around 3 to 4):
 | gnubg 1-ply | 310 | 0.7 | +0.01 (-0.07 to +0.08) |
 | wildbg | 600 | 3.4 | -0.04 (-0.12 to +0.03) |
 | my TD net | 1940 | 10.9 | -0.25 (-0.33 to -0.17) |
+| my TD net, looking one roll ahead | 42 | 6.3 | -0.15 (-0.23 to -0.07) |
 | my heuristic player | 2570 | 20.8 | -1.14 (-1.21 to -1.06) |
 
 gnubg's higher plies don't measurably beat its own 0-ply over 1000 games. Its 0-ply
@@ -185,7 +186,10 @@ is already very good, and the gap is smaller than the noise. wildbg is level wit
 too, which surprised me less once I'd built it with its real nets. The ones in its main
 repo are small placeholders, and with those it plays at PR 15
 ([docker/wildbg.Dockerfile](docker/wildbg.Dockerfile) builds it properly). My net is a
-long way behind all of them.
+long way behind all of them. Letting it look one roll ahead (for its best eight moves,
+every roll the opponent could get and their best reply to each) cuts its PR from 10.9
+to 6.3 and makes it 45 times slower. It probably wins more too, though over 1000 games
+the two intervals still overlap.
 
 Both engines also referee my move generator. On 100,000 random positions with random
 dice, mine lists exactly the same legal moves as gnubg and as wildbg, every time.
