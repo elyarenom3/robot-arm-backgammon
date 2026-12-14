@@ -31,6 +31,7 @@ tool:
   compliance: 12.0         # spring-loaded plunger travel
   preferred_pitch_deg: 90.0
   min_pitch_deg: 30.0      # tilt the tool down to this for the far row (90 = straight down)
+  max_pitch_deg: 110.0     # lean back past vertical for points right next to the base
 
 heights:
   transit: 60.0            # z_safe above the board: clears 3-high stacks plus the cup

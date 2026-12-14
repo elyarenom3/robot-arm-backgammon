@@ -18,8 +18,10 @@ from ..rig.config import RigConfig
 from ..rig.frames import MountTransform
 from .driver import ArmDriver
 from .gravity import GravityModel
-from .kinematics import ArmKinematics, ToolModel
-from .motion import MotionLimits, segment
+from .kinematics import FIRMWARE_TOOL, ArmKinematics, ToolModel, pitch_candidates
+from .motion import MotionLimits, segment, trapezoid_profile
+
+FW_KIN = ArmKinematics(FIRMWARE_TOOL)  # what the firmware itself solves with
 
 
 class Unreachable(RuntimeError):
@@ -30,19 +32,34 @@ class SafetyPause(RuntimeError):
     """A hand stayed in the arm's way for too long."""
 
 
+APPROACH_JOINTS = ("base", "shoulder", "elbow", "wrist")
+
+
 @dataclass
 class ApproachStyle:
-    """How every final approach ends, in arm terms: the base turns the last dtheta
-    counter-clockwise and the arm reaches the last dr outwards, then the cup comes
-    straight down. Same joint directions every time, so friction shows up as a
-    constant offset that calibration absorbs.
+    """How every final approach ends.
 
-    The final leg has to be longer than a whole friction band (up to 3 degrees at stock
-    gains) or a joint that arrived from the wrong side never moves at all on it."""
+    The last leg is planned in joint space: from a pre-pose where every joint sits
+    `joint_delta` *below* its value at the hover point, all four joints move up to it
+    together. Every joint therefore finishes moving in the same direction every time,
+    whatever happened before, so its friction offset is the same every time and
+    calibration can learn it. The cup then drops the last `hover` mm straight down;
+    that short drop is too small to cross a friction band unpredictably.
 
-    dtheta: float = math.radians(3.0)
-    dr: float = 8.0
-    dz: float = 15.0
+    I first tried a Cartesian version (turn the base the last few degrees, reach out
+    the last few mm). It gave good repeatability, but which way the wrist finished
+    moving depended on where on the board the target was. The error field had
+    millimetre steps in it that no smooth model could fit.
+
+    joint_delta has to beat a whole friction band (up to 3 degrees at stock gains).
+
+    I also keep the elbow bent by at least `min_elbow` on the way in. Near full stretch
+    a millimetre of tip motion costs degrees of joint motion, and the pitch choice
+    alone was enough to push the far half of the board right up against that."""
+
+    joint_delta: float = math.radians(3.5)
+    hover: float = 6.0
+    min_elbow: float = math.radians(25)
 
 
 @dataclass
@@ -57,6 +74,7 @@ class ArmController:
     z_safe: float = 60.0
     preferred_pitch: float = math.pi / 2
     min_pitch: float = math.radians(30)
+    max_pitch: float = math.radians(110)
     park_point: tuple[float, float, float] = (242.0, -40.0, 120.0)
     is_clear: Callable[[np.ndarray], bool] | None = None
     pause_timeout: float = 30.0
@@ -76,6 +94,7 @@ class ArmController:
             z_safe=float(cfg.get("heights.transit", 60.0)),
             preferred_pitch=math.radians(float(t.get("preferred_pitch_deg", 90.0))),
             min_pitch=math.radians(float(t.get("min_pitch_deg", 30.0))),
+            max_pitch=math.radians(float(t.get("max_pitch_deg", 110.0))),
             park_point=tuple(park), **kw,
         )
 
@@ -88,20 +107,62 @@ class ArmController:
 
     def pitch_for(self, p) -> float:
         a = self._arm_point(np.asarray(p, float))
-        pitch = self.kin.choose_pitch(a[0], a[1], a[2], self.preferred_pitch, self.min_pitch)
+        pitch = self.kin.choose_pitch(a[0], a[1], a[2], self.preferred_pitch, self.min_pitch, maximum=self.max_pitch)
         if pitch is None:
             raise Unreachable(f"board point {tuple(np.round(p[:3], 1))} is out of reach")
         return pitch
+
+    def _approach_ok(self, t: np.ndarray, pitch: float, margin: float) -> bool:
+        for q in (t, t + [0.0, 0.0, self.approach_style.hover]):
+            a = self._arm_point(q)
+            j = self.kin.ik(a[0], a[1], a[2], pitch)
+            if j is None or not self.kin.within_limits(j, margin) or j["elbow"] < self.approach_style.min_elbow:
+                return False
+        try:
+            pre = self.approach_joints(t, pitch)[0]
+        except Unreachable:
+            return False
+        return self.kin.within_limits(pre, margin=0.0)
+
+    def approach_pitch(self, target, margin: float = 0.05) -> float:
+        """Pitch closest to straight down that works for the whole final approach.
+
+        Found to 0.1 degree by bisection rather than in coarse steps, so the pitch (and
+        with it the arm's error) changes smoothly across the board."""
+        t = np.asarray(target, float)
+        step = math.radians(2)
+        prev = None
+        for p in pitch_candidates(self.preferred_pitch, self.min_pitch, self.max_pitch, step):
+            if self._approach_ok(t, p, margin):
+                if prev is None:
+                    return p
+                good, bad = p, prev
+                while abs(good - bad) > math.radians(0.1):
+                    mid = 0.5 * (good + bad)
+                    if self._approach_ok(t, mid, margin):
+                        good = mid
+                    else:
+                        bad = mid
+                return good
+            prev = p
+        raise Unreachable(f"no pitch reaches board point {tuple(np.round(t[:3], 1))} and its approach")
 
     def nearest_pitch(self, a: np.ndarray, pitch: float, margin: float = 0.0) -> float | None:
         """Reachable pitch closest to the one asked for (arm-frame point)."""
         step = math.radians(1)
         for k in range(0, 91):
             for cand in (pitch - k * step, pitch + k * step):
-                if self.min_pitch - 1e-9 <= cand <= self.preferred_pitch + 1e-9 and \
+                if self.min_pitch - 1e-9 <= cand <= self.max_pitch + 1e-9 and \
                         self.kin.reachable(a[0], a[1], a[2], cand, margin):
                     return cand
         return None
+
+    def firmware_command(self, p, pitch: float) -> tuple[float, float, float]:
+        """Firmware-frame target for board point p at this pitch (correction, mount,
+        gravity compensation and tool offset all applied)."""
+        a = self._arm_point(np.asarray(p, float))
+        z = self.gravity.compensate(self.kin, a[0], a[1], a[2], pitch) if self.gravity else a[2]
+        return self.kin.firmware_target(a[0], a[1], z, pitch)
 
     def send(self, p, pitch: float, gripper: float | None = None, adapt: bool = False) -> None:
         a = self._arm_point(np.asarray(p, float))
@@ -110,10 +171,46 @@ class ArmController:
             if alt is None:
                 raise Unreachable(f"board point {tuple(np.round(p[:3], 1))} at pitch {math.degrees(pitch):.0f}")
             pitch = alt
-        z = self.gravity.compensate(self.kin, a[0], a[1], a[2], pitch) if self.gravity else a[2]
-        fx, fy, fz = self.kin.firmware_target(a[0], a[1], z, pitch)
+        fx, fy, fz = self.firmware_command(p, pitch)
         self.driver.move_to(fx, fy, fz, pitch, self.roll, gripper)
         self.current = np.array([p[0], p[1], p[2], pitch], float)
+
+    # ------------------------------------------------------------------ joint-space legs
+    def approach_joints(self, target, pitch: float) -> tuple[dict, dict]:
+        """(pre, hover) firmware joint angles for the final approach to target."""
+        t = np.asarray(target, float)
+        hover = t + [0.0, 0.0, self.approach_style.hover]
+        q_h = FW_KIN.ik(*self.firmware_command(hover, pitch), pitch)
+        if q_h is None:
+            raise Unreachable(f"hover above {tuple(np.round(t[:3], 1))}")
+        d = self.approach_style.joint_delta
+        q_pre = {j: q_h[j] - d for j in APPROACH_JOINTS}
+        return q_pre, q_h
+
+    def _board_of_joints(self, q: dict) -> tuple[np.ndarray, float]:
+        """Board point (and pitch) that `send` would turn into these joints, near enough."""
+        x, y, z, pitch = self.kin.fk(q["base"], q["shoulder"], q["elbow"], q["wrist"])
+        a = np.array([x, y, z])
+        if self.gravity is not None:
+            a[2] -= self.gravity.sag(self.kin, a[0], a[1], a[2], pitch)
+        b = self.mount.arm_to_board(a)
+        if self.correction is not None:
+            b = b - self.correction(b)
+        return b, pitch
+
+    def joint_leg(self, q_from: dict, q_to: dict, speed: float | None = None) -> None:
+        """Interpolate in joint space and stream it as firmware Cartesian targets (the
+        firmware's IK turns each one back into the same joints)."""
+        start, _ = self._board_of_joints(q_from)
+        end, _ = self._board_of_joints(q_to)
+        dist = max(float(np.linalg.norm(end - start)), 1.0)
+        lam = trapezoid_profile(dist, speed or self.limits.v_descend * 2, self.limits.a_max, self.limits.rate_hz)
+        for s in lam:
+            q = {j: q_from[j] + s * (q_to[j] - q_from[j]) for j in APPROACH_JOINTS}
+            fx, fy, fz, fp = FW_KIN.fk(q["base"], q["shoulder"], q["elbow"], q["wrist"])
+            self.driver.move_to(fx, fy, fz, fp, self.roll, None)
+        b, pitch = self._board_of_joints(q_to)
+        self.current = np.array([b[0], b[1], b[2], pitch])
 
     # ------------------------------------------------------------------ state
     def measured(self) -> np.ndarray:
@@ -163,17 +260,9 @@ class ArmController:
             self.send(w[:3], float(w[3]), adapt=adapt)
         self.log.append(("line", tuple(np.round(goal4, 2))))
 
-    def pre_point(self, target, pitch: float) -> np.ndarray:
-        """Start of the final approach to target (board frame)."""
-        a = self._arm_point(np.asarray(target, float))
-        theta = math.atan2(a[1], a[0]) - self.approach_style.dtheta
-        r = math.hypot(a[0], a[1]) - self.approach_style.dr
-        pre_arm = np.array([r * math.cos(theta), r * math.sin(theta), a[2] + self.approach_style.dz])
-        pre = self.mount.arm_to_board(pre_arm)
-        if self.correction is not None:
-            # _arm_point adds the correction again on the way down; take it off here.
-            pre = pre - self.correction(pre)
-        return pre
+    def pre_point(self, target, pitch: float) -> tuple[np.ndarray, float]:
+        """Board point (and pitch) where the joint-space final leg starts."""
+        return self._board_of_joints(self.approach_joints(target, pitch)[0])
 
     def move_to(self, target, final_pitch: float | None = None, descend: bool = True) -> float:
         """Rise to z_safe, travel, then do the standard final approach to target.
@@ -182,17 +271,20 @@ class ArmController:
         target = np.asarray(target, float)
         if self.current is None:
             self.sync()
-        pitch = self.pitch_for(target) if final_pitch is None else final_pitch
         if self.current[2] < self.z_safe - 0.5:
             self.lift()
-        pre = self.pre_point(target, pitch)
-        above = np.array([pre[0], pre[1], max(self.z_safe, pre[2])])
-        self.line(above, pitch=self._transit_pitch(above, pitch), adapt=True)
         if not descend:
+            pitch = self.pitch_for(target) if final_pitch is None else final_pitch
+            above = np.array([target[0], target[1], max(self.z_safe, target[2])])
+            self.line(above, pitch=self._transit_pitch(above, pitch), adapt=True)
             return pitch
-        self.line(pre, pitch=pitch)
-        hover = np.array([target[0], target[1], pre[2]])
-        self.line(hover, pitch=pitch, speed=self.limits.v_descend * 2)
+        pitch = self.approach_pitch(target) if final_pitch is None else final_pitch
+        q_pre, q_h = self.approach_joints(target, pitch)
+        pre, pre_pitch = self._board_of_joints(q_pre)
+        above = np.array([pre[0], pre[1], max(self.z_safe, pre[2])])
+        self.line(above, pitch=self._transit_pitch(above, pre_pitch), adapt=True)
+        self.line(pre, pitch=pre_pitch, adapt=True)
+        self.joint_leg(q_pre, q_h)
         self.line(target, pitch=pitch, speed=self.limits.v_descend)
         return pitch
 

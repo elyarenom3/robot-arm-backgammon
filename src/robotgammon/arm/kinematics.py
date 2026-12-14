@@ -64,6 +64,18 @@ class ToolModel:
 FIRMWARE_TOOL = ToolModel(L4A, L4B)
 
 
+def pitch_candidates(preferred: float, minimum: float, maximum: float, step: float = math.radians(2)):
+    """preferred, then alternately one step either side, within [minimum, maximum]."""
+    yield preferred
+    k = 1
+    while preferred - k * step >= minimum - 1e-9 or preferred + k * step <= maximum + 1e-9:
+        if preferred - k * step >= minimum - 1e-9:
+            yield preferred - k * step
+        if preferred + k * step <= maximum + 1e-9:
+            yield preferred + k * step
+        k += 1
+
+
 class ArmKinematics:
     def __init__(self, tool: ToolModel | None = None):
         self.tool = tool or FIRMWARE_TOOL
@@ -135,16 +147,17 @@ class ArmKinematics:
         minimum: float = math.radians(30),
         step: float = math.radians(2),
         margin: float = 0.05,
+        maximum: float | None = None,
     ) -> float | None:
-        """Steepest pitch (closest to straight down) that reaches the point.
+        """Pitch closest to `preferred` (straight down) that reaches the point.
 
         Straight down is best for suction, but the far row is out of reach that way, so
-        I tilt the tool towards horizontal a couple of degrees at a time."""
-        p = preferred
-        while p >= minimum - 1e-9:
+        I tilt the tool out towards horizontal a couple of degrees at a time. Points very
+        close to the base are the opposite problem (the arm can't fold that tight), and
+        there leaning the tool back past vertical (up to `maximum`) moves the wrist out."""
+        for p in pitch_candidates(preferred, minimum, maximum if maximum is not None else preferred, step):
             if self.reachable(x, y, z, p, margin):
                 return p
-            p -= step
         return None
 
     # ------------------------------------------------------------------ firmware targets
