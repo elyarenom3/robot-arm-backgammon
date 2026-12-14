@@ -1,0 +1,79 @@
+import numpy as np
+import pytest
+from conftest import needs_numba, needs_torch
+
+pytestmark = [needs_torch, needs_numba]
+
+
+def test_encoding_shapes_and_values():
+    from robotgammon.core import Position
+    from robotgammon.td.encoding import encode_rows, encode_rows_torch
+    from robotgammon.td.fastmoves import to_row
+
+    row = to_row(Position.initial().me, Position.initial().opp)[None, :]
+    x = encode_rows(row)
+    assert x.shape == (1, 196)
+    # My 6-point has 5 checkers: units 1,1,1,(5-3)/2 = 1.
+    assert list(x[0, 5 * 4 : 5 * 4 + 4]) == [1, 1, 1, 1]
+    # My 24-point has 2: units 1,1,0,0.
+    assert list(x[0, 23 * 4 : 23 * 4 + 4]) == [1, 1, 0, 0]
+    import torch
+
+    assert np.allclose(encode_rows_torch(torch.from_numpy(row)).numpy(), x)
+
+
+def test_net_outputs_are_consistent():
+    import torch
+
+    from robotgammon.td.net import ProbNet, equity, flip
+
+    net = ProbNet((32, 32))
+    p = net(torch.randn(64, 196))
+    assert torch.all(p[:, 1] <= p[:, 0] + 1e-6) and torch.all(p[:, 2] <= p[:, 1] + 1e-6)
+    assert torch.all(p[:, 3] <= 1 - p[:, 0] + 1e-6) and torch.all(p[:, 4] <= p[:, 3] + 1e-6)
+    assert torch.allclose(equity(flip(p)), -equity(p), atol=1e-6)
+
+
+def test_trainer_smoke_sampled_and_exact(tmp_path):
+    from robotgammon.td.trainer import TrainConfig, Trainer
+
+    for backup in ("sampled", "exact"):
+        cfg = TrainConfig(hidden=(32,), rounds=2, games_per_round=8, backup=backup, out_dir=str(tmp_path / backup), batch_size=256)
+        tr = Trainer(cfg)
+        tr.run(log_fn=lambda info: None)
+        assert (tmp_path / backup / "last.pt").exists()
+        assert tr.round == 2
+
+
+def test_exact_target_is_exact_for_one_checker_left():
+    """A lone checker on my 1-point bears off with any roll: the target is a sure win."""
+    from robotgammon.core import Position
+    from robotgammon.td.fastmoves import to_row
+    from robotgammon.td.trainer import TrainConfig, Trainer
+
+    tr = Trainer(TrainConfig(hidden=(16,)))
+    pos = Position.from_points({1: 1}, {6: 10})
+    t = tr.exact_targets(to_row(pos.me, pos.opp)[None, :])
+    assert t[0, 0] == pytest.approx(1.0)
+    # The opponent still has one checker in my home board: gammon and backgammon.
+    pos = Position.from_points({1: 1}, {20: 15})
+    t = tr.exact_targets(to_row(pos.me, pos.opp)[None, :])
+    assert t[0, 0] == pytest.approx(1.0) and t[0, 1] == pytest.approx(1.0) and t[0, 2] == pytest.approx(1.0)
+
+
+def test_net_engine_ranks_all_plays_at_0_and_1_ply(tmp_path):
+    from robotgammon.core import Position, legal_plays
+    from robotgammon.core.sampling import random_positions
+    from robotgammon.td.agent import NetEngine
+    from robotgammon.td.net import ProbNet, load_checkpoint, save_checkpoint
+
+    net = ProbNet((32,))
+    save_checkpoint(tmp_path / "m.pt", net, name="tiny")
+    net2, meta = load_checkpoint(tmp_path / "m.pt")
+    assert meta["name"] == "tiny"
+    for plies in (0, 1):
+        eng = NetEngine(net2, plies=plies, top_k=4)
+        for pos in random_positions(5, seed=3) + [Position.initial()]:
+            ranked = eng.rank_plays(pos, (4, 4))
+            assert {m.play.result for m in ranked} == {p.result for p in legal_plays(pos, 4, 4)}
+        assert 0 <= eng.evaluate(Position.initial()).win <= 1
