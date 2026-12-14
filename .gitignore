@@ -28,3 +28,6 @@ calibration_data/
 # Local overrides of the rig config (serial ports, camera ids, wifi ip)
 configs/local*.yaml
 .env
+
+# Ad-hoc logs from training or sim runs
+*.log

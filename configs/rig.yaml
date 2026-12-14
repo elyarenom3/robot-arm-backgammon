@@ -1,0 +1,89 @@
+# My rig, in millimetres. Board frame: origin at the near-left corner of the playing field
+# (near = the robot's side), x to the right as the robot sees it, y away from the robot,
+# z up from the board surface.
+
+board:
+  point_width: 37.0        # width of one point (triangle base)
+  bar_width: 40.0
+  field_depth: 380.0       # near edge to far edge of the playing field
+  checker_diameter: 35.0
+  checker_thickness: 11.0
+  slot_margin: 2.0         # gap between the field edge and the first checker
+  checkers_per_row: 5      # the 6th checker on a point goes on top of the first, and so on
+  robot_color: white
+  robot_home: right        # robot's home board (points 1-6) is on its near-right
+
+# Where the arm's base axis sits, and how high its shoulder pivot is above the board.
+# Firmware frame: x forward, +y to the arm's left, z = 0 at the shoulder pivot.
+arm_mount:
+  base_xy: [242.0, -70.0]  # centred on the bar line, 70 mm outside the near edge
+  shoulder_height: 176.0   # 126 mm shoulder pivot + my 50 mm riser
+  yaw_deg: 90.0            # firmware +x points along board +y
+
+tool:
+  # Suction tool: offset of the cup tip from the wrist pitch axis, with the tool
+  # pointing straight down (firmware pitch = pi/2). I measured mine; the firmware's own
+  # gripper tip is (radial 13.69, down 171.67).
+  radial: 13.69
+  down: 186.0
+  cup_diameter: 20.0
+  compliance: 12.0         # spring-loaded plunger travel
+  preferred_pitch_deg: 90.0
+  min_pitch_deg: 30.0      # tilt the tool down to this for the far row (90 = straight down)
+
+heights:
+  transit: 60.0            # z_safe above the board: clears 3-high stacks plus the cup
+  approach: 15.0           # slow down below this
+  pick_press: 3.0          # aim this far below the checker's top so the plunger compresses
+  place_clearance: 2.0     # release this far above contact
+
+fixtures:
+  bar_slots: 5             # per colour, on the bar, robot's checkers nearest the robot
+  bar_center_gap: 10.0
+  # Everything the arm handles off the board sits beside and behind its base, within
+  # about 250 mm, where it is most accurate. Coordinates are in the board frame.
+  bearoff_tray:            # robot's borne-off checkers, 3 x 5 grid, right of the base
+    origin: [400.0, -95.0] # centre of slot 0
+    pitch: [38.0, -38.0]
+    cols: 3
+    rows: 5
+  human_bearoff_region: [500.0, 200.0, 620.0, 390.0]   # x0, y0, x1, y1
+  dice_tower:
+    mouth: [60.0, -230.0, 165.0]                        # where the arm drops a die
+  dice_tray: [40.0, -200.0, 160.0, -80.0]              # walled 120 x 120 tray read by the camera
+  dice_cradle: [[320.0, -125.0], [350.0, -125.0]]      # two pockets the robot picks dice from
+  cube:
+    centre: [242.0, 190.0]
+    robot: [242.0, 40.0]
+    human: [242.0, 340.0]
+  cube_size: 25.0
+  die_size: 16.0
+
+fiducials:
+  dictionary: DICT_4X4_50
+  marker_size: 30.0
+  # Marker id -> centre in the board frame (outside the field, one per corner).
+  markers:
+    0: [-25.0, -25.0]
+    1: [509.0, -25.0]
+    2: [509.0, 405.0]
+    3: [-25.0, 405.0]
+  tool_tag_id: 10
+  tool_tag_size: 20.0
+
+cameras:
+  overhead:
+    device: 0
+    resolution: [1920, 1080]
+    height_above_board: 700.0
+    exposure: -6
+    focus: 0
+    rectified_mm_per_px: 0.5
+  wrist:
+    device: 1
+    resolution: [640, 480]
+
+safety:
+  hand_dilation: 100.0     # pause the arm if a hand comes within this of the planned path
+  max_speed: 150.0         # mm/s in Cartesian moves
+  descend_speed: 20.0
