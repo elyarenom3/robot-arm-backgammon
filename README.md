@@ -190,12 +190,37 @@ long way behind all of them.
 Both engines also referee my move generator. On 100,000 random positions with random
 dice, mine lists exactly the same legal moves as gnubg and as wildbg, every time.
 
-**The hands, and the whole game.** In a simulated 1-point match the arm made 62
-checker moves: every pick worked first time, and they landed 1.0 mm off on average,
-2.1 mm at worst (95th percentile). In the last full ROS game (44 turns), the robot
-took about a minute per turn including rolling, and needed nobody's help. The tower's
-88 dice passed a chi-square test (p = 0.69). The simulated human had a PR of 1.5,
-which is suspicious, because it's an engine in a human costume.
+**The hands** (`scripts/bench_primitives.py`: 1000 random moves on the simulated
+table, with hits, the bar and bearing off, 2315 checkers in all). Every move came out
+right, every checker was picked up first time, and they landed 0.83 mm from where the
+arm aimed on average, 1.65 mm at the 95th percentile and 3.8 mm at worst. That's the
+simulator's idea of the arm, sag, slop and all, after the same calibration the real
+one does. The real arm gets the same test as soon as it's clamped down.
+
+**The whole game** (`robotgammon sim`: a full game against a simulated
+human, rendered camera, the dice CNN, gnubg 3-ply, then `robotgammon report`). The
+arm moved 52 checkers. It picked every one up first time, and they landed 0.8 mm off
+their spot on average, 1.6 mm at the 95th percentile, measured by the camera. One was
+far enough off to put right. The simulated arm keeps its own clock at the real arm's
+speed, so turn times there are what the real arm would take plus all the computing:
+
+| | |
+|---|---|
+| a robot turn | 28 s on average, 38 s at the 95th percentile, 44 s at worst |
+| of which: rolling both dice down the tower | 14.8 s |
+| moving the checkers | 10.9 s (4.6 s a checker) |
+| checking the board afterwards | 2.2 s |
+| reading the dice, thinking, looking | under a second all together |
+
+It read all 29 of the human's moves right with no questions, and asked for help once:
+the cup failed twice on a die that had landed cocked against the tray wall, which the
+arm was trying to pick up to roll again. The tower's 122 dice passed a chi-square test
+(p = 0.64), which says little with so few. Getting there found three bugs, all fixed.
+The arm stayed hovering over the dice tray after rolling, so when it had no move it
+hid the human's next roll from the camera. The hand watcher's reference picture had the arm
+in it, so once the arm moved off, the spot it had covered looked like a hand. And
+the hand check waited for a fresh camera frame five times a second, so the arm kept
+stopping to wait for the camera.
 
 **Rolling dice by imitation** has its own write-up: [docs/dice-skill.md](docs/dice-skill.md).
 The scripted jaw gets 88% of dice down the tower on its own, and the suction fallback
