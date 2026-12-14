@@ -52,7 +52,7 @@ fixtures:
   # Kept 25 mm clear of corner marker 2: a heap of borne-off checkers must never hide it.
   human_bearoff_region: [530.0, 170.0, 645.0, 365.0]   # x0, y0, x1, y1
   dice_tower:
-    mouth: [60.0, -230.0, 165.0]                        # where the arm drops a die
+    mouth: [80.0, -230.0, 165.0]                        # where the arm drops a die (rim height)
   dice_tray: [40.0, -200.0, 160.0, -80.0]              # walled 120 x 120 tray read by the camera
   dice_cradle: [[320.0, -125.0], [350.0, -125.0]]      # two pockets the robot picks dice from
   cube:

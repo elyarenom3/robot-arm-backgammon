@@ -1,6 +1,6 @@
 """Suction cup control.
 
-The best version is a little Arduino board (firmware/vacuum/vacuum.ino) driving a
+The best version is a little Arduino board (hardware/firmware/vacuum/vacuum.ino) driving a
 12 V pump, a 3-way vent valve and a pressure sensor, so I can both release cleanly
 and *know* whether a checker is on the cup. The cheap version switches the pump from
 the arm's own 12 V switched output (the one Waveshare wire to the optional lamp,

@@ -64,6 +64,11 @@ def add_rig_parser(sub) -> None:
     common(pk)
     pk.set_defaults(func=rig_park)
 
+    sh = rsub.add_parser("sheets", help="printable corner markers and ChArUco board, at true size")
+    sh.add_argument("--out", default="sheets")
+    sh.add_argument("--config", default="configs/local.yaml")
+    sh.set_defaults(func=rig_sheets)
+
     pl = rsub.add_parser("play", help="play a match against the robot")
     common(pl)
     pl.add_argument("--length", type=int, default=5, help="match length, 0 for money")
@@ -219,6 +224,15 @@ def rig_park(args: argparse.Namespace) -> int:
         return 0
     finally:
         rig.close()
+
+
+def rig_sheets(args: argparse.Namespace) -> int:
+    from .sheets import write_sheets
+
+    for path in write_sheets(_cfg(args), args.out):
+        print(f"wrote {path}")
+    print("print them at 100% (no fit to page) and check the 50 mm rulers")
+    return 0
 
 
 # ---------------------------------------------------------------------- play

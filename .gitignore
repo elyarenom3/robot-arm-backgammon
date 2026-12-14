@@ -32,3 +32,12 @@ configs/local*.yaml
 
 # Ad-hoc logs from training or sim runs
 *.log
+
+# colcon output when I build the ROS packages outside Docker
+ros2/install/
+ros2/log/
+
+# STLs rendered by scripts/make_parts.py
+parts/
+*.stl
+sheets/
