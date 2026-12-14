@@ -69,6 +69,8 @@ class GameNode(Node):
             "state_hz": float(p("state_hz", 5.0).value),
             # Simulation only: run the arm this many times faster than the real one.
             "speedup": float(p("speedup", 1.0).value),
+            # How far behind its commands the arm can show up in a camera frame.
+            "arm_mask_seconds": float(p("arm_mask_seconds", 0.5).value),
         }
         self.io = RosInteraction(self)
         self.driver = RosArmDriver(self)
@@ -149,7 +151,7 @@ class GameNode(Node):
                 raise RuntimeError(f"camera_info is uncalibrated and there is no {path}: run `robotgammon rig camera`")
             intr = Intrinsics.load(path)
         rig = LiveRig(cfg, geom, None, self.driver, self.vacuum, ctl, manip, self.table, intr)
-        attach_camera(rig, use_cnn=self.p["use_cnn"])
+        attach_camera(rig, use_cnn=self.p["use_cnn"], mask_seconds=self.p["arm_mask_seconds"])
         self._rig = rig
         log.info(f"board found from {rig.cam.markers_used} markers ({rig.cam.reproj_px:.2f} px)")
         self._static_tf(ctl.mount, rig.cam)
@@ -225,8 +227,8 @@ class GameNode(Node):
             return
         img = image_to_array(m.height, m.width, m.encoding, m.step, m.data).copy()
         h, w = img.shape[:2]
-        mask = arm_mask(rig.cam, (h, w), rig.ctl.recent_positions(0.5), rig.ctl.mount.base_xy,
-                        rig.ctl.mount.shoulder_height)
+        trail = rig.ctl.recent_positions(self.p["arm_mask_seconds"] + getattr(rig.table, "last_age", 0.0))
+        mask = arm_mask(rig.cam, (h, w), trail, rig.ctl.mount.base_xy, rig.ctl.mount.shoulder_height)
         img[mask > 0] = (0.6 * img[mask > 0] + 0.4 * np.array([255, 120, 0])).astype(np.uint8)
         for r in hands.last_regions:
             px = rig.cam.project(np.column_stack([r, np.full(len(r), hands.hand_height)]))

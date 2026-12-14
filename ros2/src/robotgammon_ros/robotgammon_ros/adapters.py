@@ -206,8 +206,11 @@ class RosTable(Table):
         """The newest image without waiting for the next, unless the topic has gone quiet."""
         with self._img.cv:
             m, t = self._img.msg, self._img.t
-        if m is None or time.monotonic() - t > max_age:
+        age = time.monotonic() - t
+        if m is None or age > max_age:
+            self.last_age = 0.0
             return self.capture()
+        self.last_age = age
         return image_to_array(m.height, m.width, m.encoding, m.step, m.data)
 
 

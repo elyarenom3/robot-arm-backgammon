@@ -18,6 +18,7 @@ from ..rig.geometry import BoardGeometry
 class Table(abc.ABC):
     geom: BoardGeometry
     manip: Manipulator
+    last_age: float = 0.0  # how old the frame latest() last handed over was, in seconds
 
     @abc.abstractmethod
     def capture(self) -> np.ndarray | None:
@@ -27,6 +28,7 @@ class Table(abc.ABC):
         """The newest frame there is, without waiting for another, if this table can do
         that. The hand check before every arm step uses it: waiting for a frame taken
         after the question costs up to a frame period each time, five times a second."""
+        self.last_age = 0.0
         return self.capture()
 
     def wait(self, seconds: float) -> None:
@@ -97,8 +99,11 @@ class CameraTable(Table):
         if self._stream is None:
             return self.capture()
         with self._cond:
-            if self._frame is not None and time.monotonic() - self._frame_t <= max_age:
+            age = time.monotonic() - self._frame_t
+            if self._frame is not None and age <= max_age:
+                self.last_age = age
                 return self._frame
+        self.last_age = 0.0
         return self.capture()  # the camera has stalled: wait for a real one
 
     def capture(self) -> np.ndarray | None:

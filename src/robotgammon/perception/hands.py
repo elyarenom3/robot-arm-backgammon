@@ -50,6 +50,8 @@ class HandWatcher:
         self.expected: list = []
         self.expected_radius = 30.0
         self._expected_cache: tuple | None = None
+        # Where the arm is in the current frame, as a mask (watch_for_hands sets it).
+        self.arm_mask: Callable[[], np.ndarray | None] | None = None
 
     def _px_per_mm(self) -> float:
         """Image scale at hand height, near the middle of the view."""
@@ -64,7 +66,16 @@ class HandWatcher:
         return cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2Lab).astype(np.float32), (0, 0), 2)
 
     def set_background(self, img: np.ndarray) -> None:
-        self.background = self._prep(img)
+        """The table as it should look. Where the arm is in `img`, I keep the old
+        reference instead: otherwise, the moment the arm moves off, the patch it was
+        covering no longer matches and looks like a hand (it did, after every roll,
+        with the arm still over the dice tray)."""
+        cur = self._prep(img)
+        arm = self.arm_mask() if self.arm_mask is not None else None
+        if arm is not None and self.background is not None and self.background.shape == cur.shape:
+            under = cv2.resize(arm, (cur.shape[1], cur.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+            cur[under] = self.background[under]
+        self.background = cur
         self._prev = self.background
         self._still = 0
 

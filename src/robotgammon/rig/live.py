@@ -195,26 +195,31 @@ def attach_camera(rig: LiveRig, use_cnn: bool = True, watch_hands: bool = True,
     if watch_hands:
         if hasattr(rig.table, "start_stream"):
             rig.table.start_stream()  # so the hand check never waits for the camera
-        watch_for_hands(ctl, per.hands, rig.cam, rig.table.latest, mask_seconds)
+        watch_for_hands(ctl, per.hands, rig.cam, rig.table.latest, mask_seconds,
+                        frame_age=lambda: getattr(rig.table, "last_age", 0.0))
     return rig
 
 
-def watch_for_hands(ctl, hands, cam: BoardCamera, capture, mask_seconds: float = 0.5) -> None:
+def watch_for_hands(ctl, hands, cam: BoardCamera, capture, mask_seconds: float = 0.5,
+                    frame_age=None) -> None:
     """Make the arm look before it moves: ctl.is_clear grabs a frame and asks the hand
     watcher, with the arm itself (wherever it has been lately) masked out.
 
     `capture` is asked five times a second while the arm moves, so it should hand over
-    the newest frame rather than wait for the next (Table.latest)."""
+    the newest frame rather than wait for the next (Table.latest). That frame can be up
+    to a frame period old, and the arm in it that much further behind, so `frame_age()`
+    (seconds) is added to the stretch of trail I mask."""
     shape = (int(cam.intr.size[1]), int(cam.intr.size[0]))
     mount = ctl.mount
 
     def current_mask():
-        tips = ctl.recent_positions(mask_seconds)
+        tips = ctl.recent_positions(mask_seconds + (frame_age() if frame_age is not None else 0.0))
         if len(tips) == 0:
             return None
         return arm_mask(cam, shape, tips, mount.base_xy, mount.shoulder_height)
 
     look = hands.make_is_clear(capture, current_mask)
+    hands.arm_mask = current_mask
 
     def is_clear(path_xy: np.ndarray) -> bool:
         ok = look(path_xy)

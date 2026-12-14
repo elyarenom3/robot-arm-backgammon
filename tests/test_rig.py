@@ -194,3 +194,42 @@ def test_puck_calibration_through_the_camera():
     assert np.median(v.errors) < np.median(raw)
     assert np.median(v.errors) < 1.5
     print(f"raw median {np.median(raw):.2f} mm, corrected median {np.median(v.errors):.2f} mm, worst {v.worst:.2f}")
+
+
+def test_a_reference_taken_over_the_tray_does_not_leave_a_ghost():
+    """After rolling, the arm hovers over the dice tray while the dice are read, and
+    that's when the hand watcher took its reference for the move. Once the arm moved
+    off, the patch it had covered no longer matched and looked like a hand: the ROS
+    game held five times in one game like that."""
+    pytest.importorskip("cv2")
+    from robotgammon.perception.hands import HandWatcher
+    from robotgammon.perception.render import Renderer
+    from robotgammon.rig.live import arm_mask, watch_for_hands
+    from robotgammon.sim.rig import build_sim_rig
+
+    sim = build_sim_rig(seed=0, calibrate_arm=False)
+    renderer = Renderer(sim.geom)
+    rng = np.random.default_rng(0)
+    ctl = sim.ctl
+    ctl.park()
+    x0, y0, x1, y1 = sim.geom.dice_tray()
+    over_tray = np.array([(x0 + x1) / 2, (y0 + y1) / 2, 120.0])
+    far = np.array([300.0, 250.0, 60.0])
+    w, h = renderer.cam.intr.size
+
+    def ghost(keep_old_under_arm: bool) -> bool:
+        hands = HandWatcher(renderer.cam)
+        ctl.park()
+        hands.set_background(renderer.render(sim.world.snapshot(), rng=rng))  # the human's turn, arm parked
+        if keep_old_under_arm:
+            watch_for_hands(ctl, hands, renderer.cam, lambda: None)
+            ctl.is_clear = None  # only the arm mask is under test here, not the interlock
+        ctl.move_to(over_tray)
+        hands.set_background(renderer.render(sim.world.snapshot(), rng=rng))  # the arm over the tray
+        ctl.move_to(far)
+        mask = arm_mask(renderer.cam, (h, w), ctl.recent_positions(0.5), ctl.mount.base_xy, ctl.mount.shoulder_height)
+        regions = hands.regions(renderer.render(sim.world.snapshot(), rng=rng), mask)
+        return any(np.linalg.norm(r.mean(axis=0) - over_tray[:2]) < 120.0 for r in regions)
+
+    assert ghost(keep_old_under_arm=False)  # the old behaviour: a "hand" where the arm had been
+    assert not ghost(keep_old_under_arm=True)
