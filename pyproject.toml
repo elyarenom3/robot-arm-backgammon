@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robotgammon"
+version = "0.1.0"
+description = "A backgammon-playing robot built on the Waveshare RoArm-M3"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "elyarenom3" }]
+dependencies = [
+    "numpy>=1.24",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# I keep the core (rules, engines, state estimation, sim) on numpy only so it runs anywhere.
+engine = ["gnubg>=1.1.0a16", "requests>=2.31"]
+vision = ["opencv-contrib-python-headless>=4.8", "scipy>=1.10"]
+arm = ["pyserial>=3.5", "websockets>=12"]
+td = ["torch>=2.2", "numba>=0.59"]
+learning = ["lerobot>=0.5.2"]
+voice = ["vosk>=0.3.45", "sounddevice>=0.4"]
+test = ["pytest>=8", "hypothesis>=6.100", "scipy>=1.10"]
+dev = ["robotgammon[engine,vision,arm,td,test]", "ruff>=0.5"]
+
+[project.scripts]
+robotgammon = "robotgammon.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+robotgammon = ["ui/static/*", "data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "slow: long-running tests (deselect with -m 'not slow')",
+    "gnubg: tests that need the gnubg Python bindings",
+    "vision: tests that need OpenCV",
+    "torch: tests that need PyTorch",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "B905"]

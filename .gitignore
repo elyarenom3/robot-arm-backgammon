@@ -1,0 +1,30 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.ipynb_checkpoints/
+.DS_Store
+
+# Things the rig produces at runtime. I keep them out of git on purpose.
+runs/
+logs/
+outputs/
+checkpoints/
+datasets/
+calibration_data/
+*.pt
+*.onnx
+*.npz
+!tests/data/*.npz
+*.mp4
+*.avi
+
+# Local overrides of the rig config (serial ports, camera ids, wifi ip)
+configs/local*.yaml
+.env

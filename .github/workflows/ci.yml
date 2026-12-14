@@ -1,0 +1,31 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test,vision,arm]"
+          # I let the gnubg bindings be optional: the cross-check tests skip themselves without them.
+          pip install gnubg || echo "gnubg wheel not available here, skipping engine cross-checks"
+          pip install numba || true
+      - name: Lint
+        run: |
+          pip install ruff
+          ruff check src tests scripts
+      - name: Test
+        run: pytest -m "not slow"
