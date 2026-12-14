@@ -306,3 +306,12 @@ def test_streaming_camera_hands_over_fresh_frames(rig, monkeypatch):
     finally:
         table.close()
     assert table.cap.released and table._stream is None
+
+
+def test_the_arm_gets_out_of_the_way_after_rolling(rig):
+    """The roll ends with the arm over the tray. If my turn then has no move, nothing
+    else moves it, and it hid the human's next roll from the camera."""
+    mgr, human, table, rig = make_sim_session(seed=2, rig=rig)
+    d = mgr.robot_roll()
+    assert all(1 <= v <= 6 for v in d)
+    assert np.linalg.norm(rig.ctl.current[:3] - rig.ctl.park_point) < 1.0

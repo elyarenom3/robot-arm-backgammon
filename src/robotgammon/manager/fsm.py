@@ -283,6 +283,10 @@ class GameManager:
             self.emit("robot_rolling")
             with _timed(self.clock, stats, "roll"):
                 n = self.table.robot_roll(list(self.dice_xy))
+                # Out of the camera's way before I look: the arm finishes over the tray,
+                # right where the dice land. Left there, it hid them from me, and when I
+                # had no move it hid your next roll too, since nothing else moved it.
+                self.table.park()
                 if n < 2:
                     self.ask_for_help("I couldn't get hold of a die. Could you drop both down the tower for me and press done?")
             try:
