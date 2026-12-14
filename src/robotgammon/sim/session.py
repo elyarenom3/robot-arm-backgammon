@@ -211,6 +211,10 @@ def make_sim_session(seed: int = 0, robot_engine=None, human_engine=None, percep
     log = MatchLog(length=0, white_name="robot" if robot_color is Color.WHITE else "human",
                    black_name="human" if robot_color is Color.WHITE else "robot")
     mgr = GameManager(table, per, robot, io, cfg, prior_engine=prior_engine, log=log)
+    # Turns take what the computing takes plus what the real arm would: the simulated
+    # arm keeps its own clock at the real one's speed instead of sleeping.
+    mgr.clock = lambda: time.time() + rig.arm.clock
+    mgr.started = mgr.clock()
     human.attach(mgr)
     rig.world.set_position(_initial(), _initial(), sloppiness=1.0)
     rig.world.set_dice([3, 5])
@@ -279,7 +283,8 @@ def run_sim_session(args) -> int:
         mgr, human, table, rig = make_sim_session(seed=args.seed + i, robot_engine=make_engine(args.robot_engine),
                                                   human_engine=make_engine(args.human_engine),
                                                   perception=args.perception, rig=rig,
-                                                  prior_engine=make_engine("heuristic"))
+                                                  prior_engine=make_engine("heuristic"),
+                                                  use_cnn=not getattr(args, "no_cnn", False))
         if getattr(args, "ui", False):
             if ui is None:
                 from ..ui.server import SideScreen

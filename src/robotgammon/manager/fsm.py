@@ -110,12 +110,12 @@ class TurnStats:
 
 
 @contextmanager
-def _timed(stats: TurnStats, phase: str):
-    t0 = time.time()
+def _timed(clock: Callable[[], float], stats: TurnStats, phase: str):
+    t0 = clock()
     try:
         yield
     finally:
-        stats.phases[phase] = round(stats.phases.get(phase, 0.0) + time.time() - t0, 3)
+        stats.phases[phase] = round(stats.phases.get(phase, 0.0) + clock() - t0, 3)
 
 
 class GameManager:
@@ -140,7 +140,10 @@ class GameManager:
         self.game: Game | None = None
         self.games_started = 0
         self.games_finished = 0
-        self.started = time.time()
+        # What turns are timed with. The simulator adds the simulated arm's own clock,
+        # so a turn there takes as long as the real arm would plus all the computing.
+        self.clock: Callable[[], float] = time.time
+        self.started = self.clock()
         # Every throw of the dice that settled (cocked ones too), and every time a
         # person had to step in. Both go into the session record for the metrics.
         self.throws: list[dict] = []
@@ -278,12 +281,12 @@ class GameManager:
                 self.locate_dice()
                 continue
             self.emit("robot_rolling")
-            with _timed(stats, "roll"):
+            with _timed(self.clock, stats, "roll"):
                 n = self.table.robot_roll(list(self.dice_xy))
                 if n < 2:
                     self.ask_for_help("I couldn't get hold of a die. Could you drop both down the tower for me and press done?")
             try:
-                with _timed(stats, "read"):
+                with _timed(self.clock, stats, "read"):
                     return self.read_dice("robot")
             except _Cocked:
                 self.say("One of them is cocked. Rolling again.")
@@ -322,14 +325,14 @@ class GameManager:
         g = self.game
         stats = TurnStats("robot", game=self.games_started)
         self.turns.append(stats)
-        t0 = time.time()
+        t0 = self.clock()
         if g.dice is None:
             self.phase = Phase.ROBOT_CUBE
-            with _timed(stats, "cube"):
+            with _timed(self.clock, stats, "cube"):
                 doubled = g.match.doubling_allowed() and g.cube.can_double(self.robot_color) \
                     and self.robot.should_double(g)
                 if doubled and self.robot_double():
-                    stats.seconds = time.time() - t0
+                    stats.seconds = self.clock() - t0
                     return
             self.phase = Phase.ROBOT_ROLL
             d = self.robot_roll(stats)
@@ -342,7 +345,7 @@ class GameManager:
             g.play(plays[0])
             self.emit("move", by="robot", play="", text="no move")
             return
-        with _timed(stats, "think"):
+        with _timed(self.clock, stats, "think"):
             play = plays[0] if len(plays) == 1 else self.robot.choose_play(g)
         text = format_play(play.submoves)
         stats.play = text
@@ -351,7 +354,7 @@ class GameManager:
         before_w, before_b = self._sides()
         transfers = plan_play(before_w, before_b, self.robot_color, play, self.geom)
         stats.transfers = len(transfers)
-        with _timed(stats, "look"):
+        with _timed(self.clock, stats, "look"):
             start_view = self.per.board(self._frame())
         # Reference for spotting hands while I move: the table as it is right now, and
         # the spots I'm about to change myself, which don't count.
@@ -361,11 +364,11 @@ class GameManager:
         self.emit("robot_moving", play=text, transfers=len(transfers))
         executor = Executor(self.table.manip, lambda slot, color: self.per.locate(slot, color, start_view),
                             place_tol=self.cfg.place_tol, verify_every=False,
-                            place_adjust=self._placement_adjuster(start_view))
+                            place_adjust=self._placement_adjuster(start_view), clock=self.clock)
         results = []
         try:
             try:
-                with _timed(stats, "move"):
+                with _timed(self.clock, stats, "move"):
                     results = self.table.execute(transfers, executor)
             except ManipulationError as e:
                 res_w, res_b = _after(before_w, before_b, self.robot_color, play)
@@ -377,12 +380,12 @@ class GameManager:
                 stats.transfer_seconds = [round(r.seconds, 3) for r in done]
             g.play(play)
             targets = {id(r.transfer): r.target_xy for r in results or [] if r.target_xy is not None}
-            with _timed(stats, "check"):
+            with _timed(self.clock, stats, "check"):
                 stats.corrections += self.verify_robot_move(transfers, targets, stats)
         finally:
             self.per.hands.expected = []
         self.dice_xy = []  # the dice haven't moved, but look again before the next roll
-        stats.seconds = time.time() - t0
+        stats.seconds = self.clock() - t0
         self.emit("move", by="robot", play=text, dice=list(stats.dice), before=[list(before_w), list(before_b)],
                   ranking=self._ranking_payload())
 
@@ -476,7 +479,7 @@ class GameManager:
         g = self.game
         stats = TurnStats("human", game=self.games_started)
         self.turns.append(stats)
-        t0 = time.time()
+        t0 = self.clock()
         frames_before = 0
         if g.dice is None:
             self.phase = Phase.HUMAN_CUBE_OR_ROLL
@@ -501,7 +504,7 @@ class GameManager:
         stats.play, stats.confidence, stats.frames = text, conf, frames_before
         before_w, before_b = self._sides()
         g.play(play)
-        stats.seconds = time.time() - t0
+        stats.seconds = self.clock() - t0
         self.say(f"You played {text}.", play=text)
         self.emit("move", by="human", play=text, confidence=round(conf, 4), dice=list(stats.dice),
                   before=[list(before_w), list(before_b)])
@@ -689,7 +692,7 @@ class GameManager:
         self.phase = prev
 
     def _intervened(self, kind: str, text: str) -> None:
-        self.interventions.append({"t": round(time.time() - self.started, 2), "game": self.games_started,
+        self.interventions.append({"t": round(self.clock() - self.started, 2), "game": self.games_started,
                                    "kind": kind, "text": text})
         if self.turns:
             self.turns[-1].helps += 1
@@ -701,7 +704,7 @@ class GameManager:
     def session_record(self) -> dict:
         """What the turn telemetry doesn't hold: the dice, the interventions, and how
         long the whole session ran. See eval/session_report.py."""
-        return {"started": self.started, "seconds": round(time.time() - self.started, 2),
+        return {"started": self.started, "seconds": round(self.clock() - self.started, 2),
                 "games_started": self.games_started,
                 "games_finished": self.games_finished,
                 "robot": self.robot_color.name.lower(), "throws": self.throws,

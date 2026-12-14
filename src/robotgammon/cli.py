@@ -107,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out", default="runs/sim")
     s.add_argument("--ui", action="store_true", help="serve the side screen while simulating")
+    s.add_argument("--no-cnn", action="store_true", help="read dice with the template reader only")
     s.set_defaults(func=_cmd_sim)
 
     r = sub.add_parser("report", help="arm, camera, dice and play numbers from a session")

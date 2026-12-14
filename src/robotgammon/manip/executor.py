@@ -72,8 +72,10 @@ class TransferResult:
 
 class Executor:
     def __init__(self, manip: Manipulator, observe: SlotObserver | None = None, place_tol: float = 3.0,
-                 max_attempts: int = 3, verify_every: bool = True, place_adjust: PlaceAdjust | None = None):
+                 max_attempts: int = 3, verify_every: bool = True, place_adjust: PlaceAdjust | None = None,
+                 clock=time.monotonic):
         self.m = manip
+        self.clock = clock
         self.observe = observe
         self.place_adjust = place_adjust
         self.place_tol = place_tol
@@ -105,11 +107,11 @@ class Executor:
     def run_one(self, t: Transfer) -> TransferResult:
         res = TransferResult(t)
         self.results.append(res)
-        t0 = time.monotonic()
+        t0 = self.clock()
         try:
             self._run_one(t, res)
         finally:
-            res.seconds = time.monotonic() - t0
+            res.seconds = self.clock() - t0
         return res
 
     def _run_one(self, t: Transfer, res: TransferResult) -> None:
