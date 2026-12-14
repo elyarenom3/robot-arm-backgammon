@@ -19,6 +19,7 @@ arm_mount:
   base_xy: [242.0, -70.0]  # centred on the bar line, 70 mm outside the near edge
   shoulder_height: 176.0   # 126 mm shoulder pivot + my 50 mm riser
   yaw_deg: 90.0            # firmware +x points along board +y
+  park: [242.0, -40.0, 120.0]  # out of the overhead camera's view of the field
 
 tool:
   # Suction tool: offset of the cup tip from the wrist pitch axis, with the tool
