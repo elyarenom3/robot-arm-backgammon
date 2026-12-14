@@ -23,6 +23,12 @@ class Table(abc.ABC):
     def capture(self) -> np.ndarray | None:
         """A fresh overhead frame (None when perception doesn't need images)."""
 
+    def latest(self) -> np.ndarray | None:
+        """The newest frame there is, without waiting for another, if this table can do
+        that. The hand check before every arm step uses it: waiting for a frame taken
+        after the question costs up to a frame period each time, five times a second."""
+        return self.capture()
+
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)
 
@@ -72,7 +78,7 @@ class CameraTable(Table):
         if self._stream is not None:
             return
         self._cond = threading.Condition()
-        self._frame, self._seq = None, 0
+        self._frame, self._seq, self._frame_t = None, 0, 0.0
         self._stream = threading.Thread(target=self._pump, name="camera", daemon=True)
         self._stream.start()
 
@@ -83,15 +89,17 @@ class CameraTable(Table):
                 time.sleep(0.01)  # a camera that has gone away; don't spin on it
                 continue
             with self._cond:
-                self._frame, self._seq = frame, self._seq + 1
+                self._frame, self._seq, self._frame_t = frame, self._seq + 1, time.monotonic()
                 self._cond.notify_all()
 
-    def latest(self) -> np.ndarray | None:
-        """The newest frame without waiting (streaming only)."""
+    def latest(self, max_age: float = 0.25) -> np.ndarray | None:
+        """The newest frame without waiting, when streaming and the stream is alive."""
         if self._stream is None:
             return self.capture()
         with self._cond:
-            return self._frame
+            if self._frame is not None and time.monotonic() - self._frame_t <= max_age:
+                return self._frame
+        return self.capture()  # the camera has stalled: wait for a real one
 
     def capture(self) -> np.ndarray | None:
         if self._stream is not None:

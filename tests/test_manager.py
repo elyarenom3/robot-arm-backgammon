@@ -259,6 +259,7 @@ class _FakeCap:
     def __init__(self, *_):
         self.n = 0
         self.released = False
+        self.stalled = False
 
     def set(self, *_):
         return True
@@ -271,6 +272,8 @@ class _FakeCap:
         import time
 
         time.sleep(0.002)
+        if self.stalled:
+            return False, None
         self.n += 1
         return True, np.full((4, 4, 3), self.n % 256, np.uint8)
 
@@ -293,6 +296,13 @@ def test_streaming_camera_hands_over_fresh_frames(rig, monkeypatch):
         assert first is not None and second is not None
         assert table._seq >= seen + 2  # waited for a frame exposed after the ask
         assert second is not table.latest()  # the copy is mine to keep
+        assert table.latest() is table._frame  # the hand check doesn't wait for a new one
+        # If the camera stops delivering, an old frame isn't good enough to check for hands.
+        table.cap.stalled = True
+        with table._cond:
+            table._frame_t -= 10.0
+        monkeypatch.setattr(table, "capture", lambda: "waited for a fresh one")
+        assert table.latest() == "waited for a fresh one"
     finally:
         table.close()
     assert table.cap.released and table._stream is None

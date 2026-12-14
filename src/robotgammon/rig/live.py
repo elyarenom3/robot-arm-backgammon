@@ -193,13 +193,18 @@ def attach_camera(rig: LiveRig, use_cnn: bool = True, watch_hands: bool = True,
     per = Perception(rig.geom, rig.cam, use_cnn=use_cnn)
     rig.perception = per
     if watch_hands:
-        watch_for_hands(ctl, per.hands, rig.cam, rig.table.capture, mask_seconds)
+        if hasattr(rig.table, "start_stream"):
+            rig.table.start_stream()  # so the hand check never waits for the camera
+        watch_for_hands(ctl, per.hands, rig.cam, rig.table.latest, mask_seconds)
     return rig
 
 
 def watch_for_hands(ctl, hands, cam: BoardCamera, capture, mask_seconds: float = 0.5) -> None:
     """Make the arm look before it moves: ctl.is_clear grabs a frame and asks the hand
-    watcher, with the arm itself (wherever it has been lately) masked out."""
+    watcher, with the arm itself (wherever it has been lately) masked out.
+
+    `capture` is asked five times a second while the arm moves, so it should hand over
+    the newest frame rather than wait for the next (Table.latest)."""
     shape = (int(cam.intr.size[1]), int(cam.intr.size[0]))
     mount = ctl.mount
 

@@ -52,12 +52,14 @@ class _Latest:
     def __init__(self):
         self.msg = None
         self.seq = 0
+        self.t = 0.0  # when the newest one arrived
         self.cv = threading.Condition()
 
     def put(self, msg) -> None:
         with self.cv:
             self.msg = msg
             self.seq += 1
+            self.t = time.monotonic()
             self.cv.notify_all()
 
     def fresh(self, timeout: float):
@@ -198,6 +200,14 @@ class RosTable(Table):
         m = self._img.fresh(self.timeout)
         if m is None:
             return None
+        return image_to_array(m.height, m.width, m.encoding, m.step, m.data)
+
+    def latest(self, max_age: float = 0.3):
+        """The newest image without waiting for the next, unless the topic has gone quiet."""
+        with self._img.cv:
+            m, t = self._img.msg, self._img.t
+        if m is None or time.monotonic() - t > max_age:
+            return self.capture()
         return image_to_array(m.height, m.width, m.encoding, m.step, m.data)
 
 
