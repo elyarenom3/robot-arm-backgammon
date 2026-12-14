@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from conftest import needs_numba, needs_torch
+from conftest import needs_gnubg, needs_numba, needs_torch
 
 pytestmark = [needs_torch, needs_numba]
 
@@ -157,3 +157,17 @@ def test_epsilon_is_the_share_of_random_decisions(monkeypatch):
     assert off_greedy_share(0.0) == 0.0
     assert off_greedy_share(0.05) < 0.08  # about 5%, less the times the random pick is the best one
     assert off_greedy_share(1.0) > 0.5
+
+
+@needs_gnubg
+def test_distillation_moves_the_net_towards_gnubg():
+    from robotgammon.td.distill import distill
+    from robotgammon.td.trainer import TrainConfig, Trainer
+
+    tr = Trainer(TrainConfig(hidden=(32,), games_per_round=32, lr=3e-3, batch_size=256, seed=2))
+    log = []
+    distill(tr, n_positions=3000, plies=0, epochs=4, log_fn=log.append)
+    gaps = [e["held_out_gap"] for e in log]
+    # An untrained net is far from gnubg; a few epochs on gnubg's numbers bring it closer
+    # on positions it never trained on.
+    assert gaps[-1] < 0.7 * gaps[0]

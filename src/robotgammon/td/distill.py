@@ -31,7 +31,11 @@ def gnubg_labels(rows: np.ndarray, plies: int = 2) -> np.ndarray:
     return out
 
 
-def distill(trainer: Trainer, n_positions: int = 100_000, plies: int = 2, epochs: int = 3, log_fn=print) -> ProbNet:
+def distill(trainer: Trainer, n_positions: int = 100_000, plies: int = 2, epochs: int = 3, log_fn=print,
+            held_out: float = 0.1) -> ProbNet:
+    """Fine-tune on gnubg's opinion. I keep a slice of the positions back and log how
+    far the net is from gnubg on those (mean absolute difference over the five
+    probabilities) before and after every epoch, so I can see it actually moved."""
     rows: list[np.ndarray] = []
     total = 0
     while total < n_positions:
@@ -40,9 +44,17 @@ def distill(trainer: Trainer, n_positions: int = 100_000, plies: int = 2, epochs
         total += len(pos)
     data = np.concatenate(rows)[:n_positions]
     labels = gnubg_labels(data, plies)
+    order = trainer.rng.permutation(len(data))
+    k = int(len(data) * held_out)
+    test, train = order[:k], order[k:]
+    if k:
+        log_fn({"distill_epoch": None, "held_out_gap": agreement_with(trainer, data[test], labels[test])})
     for e in range(epochs):
-        loss = trainer.train_epoch(data, labels)
-        log_fn({"distill_epoch": e, "loss": loss})
+        loss = trainer.train_epoch(data[train], labels[train])
+        info = {"distill_epoch": e, "loss": loss}
+        if k:
+            info["held_out_gap"] = agreement_with(trainer, data[test], labels[test])
+        log_fn(info)
     return trainer.net
 
 

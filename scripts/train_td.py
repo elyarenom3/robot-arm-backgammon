@@ -6,7 +6,8 @@
     python scripts/train_td.py --backup exact --resume runs/td/sampled/last.pt \\
         --lr 1.5e-4 --end-lr 1.5e-5 --rounds 500 --out runs/td/exact
     # optional: gnubg relabelling on top
-    python scripts/train_td.py --resume runs/td/exact/best.pt --distill 200000 --rounds 0
+    python scripts/train_td.py --resume runs/td/exact/best.pt --distill 200000 --rounds 0 \\
+        --lr 1e-4 --out runs/td/distilled    # writes distilled.pt
 
 Every --eval-every rounds the net plays a paired-dice duel against the heuristic engine
 (and gnubg 0-ply with --eval-gnubg) and the best checkpoint is kept.
@@ -19,7 +20,7 @@ import argparse
 from robotgammon.engine.simple import HeuristicEngine
 from robotgammon.eval.duel import duel
 from robotgammon.td.agent import NetEngine
-from robotgammon.td.net import load_checkpoint
+from robotgammon.td.net import load_checkpoint, save_checkpoint
 from robotgammon.td.trainer import TrainConfig, Trainer
 
 
@@ -81,6 +82,10 @@ def main() -> None:
         from robotgammon.td.distill import distill
 
         distill(trainer, n_positions=args.distill)
+        # trainer.run only saves inside its loop, so with --rounds 0 (the usual way to
+        # distill) nothing would be kept. I save the fine-tuned net here.
+        trainer.out.mkdir(parents=True, exist_ok=True)
+        save_checkpoint(trainer.out / "distilled.pt", trainer.net, distilled=args.distill)
     trainer.run(evaluate=evaluate)
 
 
