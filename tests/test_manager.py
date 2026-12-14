@@ -231,7 +231,7 @@ def test_session_files_hold_the_metrics(rig, tmp_path):
     assert all(p >= 1 for t in robot for p in t.picks)
     # Every turn I moved in has its time split into phases, and they don't add to more than the turn.
     assert all({"think", "look", "move", "check"} <= set(t.phases) for t in robot)
-    assert all(sum(t.phases.values()) <= t.seconds + 1e-3 for t in robot)
+    assert all(sum(t.phases.values()) <= t.seconds + 0.01 for t in robot)  # each phase is rounded to 1 ms
     rolls = sum(1 for t in mgr.turns if t.dice)
     assert len([th for th in mgr.throws if not th["cocked"]]) >= rolls  # the opening is in there too
     # one report after the game, for the simulated human (who plays the same engine)

@@ -120,7 +120,9 @@ so you can start your own).
   with the real camera, and the voice node with a real microphone. The code under
   them (serial protocol, camera calibration, speech) is the same code the CLI uses,
   but the ROS wiring for those three hasn't touched a real device.
-- The container has no `gnubg` Python module (pip has nothing for that platform), so
-  the robot falls back to the heuristic engine there and says so in the log.
+- gnubg's Python module only comes as wheels for x86_64 Linux (and macOS and Windows),
+  so on an ARM machine, Docker on an Apple Silicon Mac included, the container has none.
+  The robot falls back to the heuristic engine there and says so in the log. On an
+  x86_64 machine it installs, and the robot plays gnubg as usual.
 - The URDF is cylinders on the right joints, good for RViz, not for collision checking.
   If I ever want MoveIt to plan the arm's paths, that is where to start.
