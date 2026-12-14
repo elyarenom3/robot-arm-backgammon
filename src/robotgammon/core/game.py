@@ -91,6 +91,15 @@ class Game:
         self.actions.append(Action(ActionKind.ROLL, self.turn, dice=d))
         return True
 
+    def begin(self, color: Color, dice: tuple[int, int]) -> None:
+        """Start with a known first player and dice (replays, or the opening roll read
+        off the table as a pair)."""
+        if self.turn is not None:
+            raise GameError("game already started")
+        self.turn = color
+        self.dice = dice
+        self.actions.append(Action(ActionKind.ROLL, color, dice=dice))
+
     def roll(self, d1: int, d2: int) -> None:
         self._need_turn()
         if self.dice is not None:

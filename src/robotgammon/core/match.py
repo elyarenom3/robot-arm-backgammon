@@ -102,11 +102,11 @@ class MatchState:
         game_state: int = GAME_PLAYING,
         doubled: bool = False,
     ) -> MatchIdFields:
-        """Fields for a gnubg Match ID. gnubg's player 0 is the bottom player; I map
-        Black to 0 and White to 1, the same convention my SGF writer uses."""
+        """Fields for a gnubg Match ID. I checked by importing my .mat files: gnubg's
+        player 0 is the left column, which is my White, so White -> 0 and Black -> 1."""
 
         def g(c: Color | None) -> int:
-            return -1 if c is None else (1 if c is Color.WHITE else 0)
+            return -1 if c is None else (0 if c is Color.WHITE else 1)
 
         turn = on_roll if cube.offered_by is None else cube.offered_by.other
         return MatchIdFields(
@@ -119,6 +119,6 @@ class MatchState:
             doubled=doubled or cube.offered_by is not None,
             dice=dice,
             match_length=self.length,
-            score=(self.score[Color.BLACK], self.score[Color.WHITE]),
+            score=(self.score[Color.WHITE], self.score[Color.BLACK]),
             jacoby=self.jacoby,
         )
