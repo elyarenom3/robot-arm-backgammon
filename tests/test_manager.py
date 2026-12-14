@@ -1,0 +1,164 @@
+"""Whole games through the game manager on the simulated table.
+
+These use ground-truth perception (with dropped detections) so they run in seconds;
+the camera pipeline in the loop is exercised by the slow test at the bottom and by
+`robotgammon sim --perception render`."""
+
+import math
+
+import numpy as np
+import pytest
+
+from robotgammon.core.position import Color
+from robotgammon.engine.simple import HeuristicEngine
+from robotgammon.manip.executor import Executor, clear_of
+from robotgammon.manip.planner import Transfer
+from robotgammon.play.players import EnginePlayer
+from robotgammon.rig.geometry import Place, Slot
+from robotgammon.sim.rig import build_sim_rig
+from robotgammon.sim.session import make_sim_session, play_sim_match
+
+
+@pytest.fixture(scope="module")
+def rig():
+    return build_sim_rig(seed=0)
+
+
+def _board_matches_game(mgr, world) -> bool:
+    w, b, problems = world.counts()
+    return (tuple(w), tuple(b)) == (mgr.game.white, mgr.game.black) and not problems["tilted"]
+
+
+def test_full_match_with_dropped_detections(rig):
+    mgr, human, table, rig = make_sim_session(seed=3, perception="oracle", miss_rate=0.03, rig=rig)
+    res = play_sim_match(mgr, human, table, length=3)
+    assert max(res.score.values()) >= 3
+    assert res.misreads == 0
+    assert res.robot_turns > 10 and res.transfers > 20
+    assert _board_matches_game(mgr, rig.world)
+    # every human move was spoken back
+    said = [t for who, t in mgr.io.transcript if who == "robot" and t.startswith("You played")]
+    assert len(said) >= res.human_turns - sum(1 for t in res.telemetry if t["color"] == "human" and not t["play"])
+
+
+def test_half_finished_moves_are_waited_out(rig):
+    """The human takes their hand away between every checker. The robot must never
+    take the half-way position for the move."""
+    mgr, human, table, rig = make_sim_session(seed=5, perception="oracle", miss_rate=0.02, rig=rig, pause_prob=1.0)
+    res = play_sim_match(mgr, human, table, length=1)
+    assert human.stats["pauses"] > 5
+    assert res.misreads == 0
+    assert _board_matches_game(mgr, rig.world)
+
+
+class _Doubler(EnginePlayer):
+    def should_double(self, game):
+        return game.cube.can_double(game.turn) and game.cube.value == 1
+
+
+class _Passer(EnginePlayer):
+    def should_double(self, game):
+        return False
+
+    def should_take(self, game):
+        return False
+
+
+class _Taker(EnginePlayer):
+    def should_double(self, game):
+        return False
+
+    def should_take(self, game):
+        return True
+
+
+def test_robot_double_dropped(rig):
+    robot = _Doubler(HeuristicEngine(), name="robot")
+    human = _Passer(HeuristicEngine(), name="human")
+    events = []
+    mgr, h, table, rig = make_sim_session(seed=1, rig=rig, robot_player=robot, human_player=human)
+    mgr.listeners.append(lambda e, p: events.append((e, p.get("by"))))
+    res = play_sim_match(mgr, h, table, length=0, max_games=1)
+    assert ("double", "robot") in events and ("drop", "human") in events
+    assert res.score == {"robot": 1, "human": 0}
+    # I slid the cube over to the human's side when I doubled.
+    assert np.linalg.norm(rig.world.cube.pos[:2] - rig.geom.cube_pose("human").xy()) < 5
+
+
+def test_human_double_taken(rig):
+    robot = _Taker(HeuristicEngine(), name="robot")
+    human = _Doubler(HeuristicEngine(), name="human")
+    events = []
+    mgr, h, table, rig = make_sim_session(seed=2, rig=rig, robot_player=robot, human_player=human)
+    mgr.listeners.append(lambda e, p: events.append((e, p.get("by"))))
+    play_sim_match(mgr, h, table, length=0, max_games=1)
+    assert ("double", "human") in events and ("take", "robot") in events
+    g = mgr.game
+    assert g.is_over and g.cube.value == 2 and g.cube.owner is mgr.robot_color
+    assert g.points % 2 == 0
+    assert rig.world.cube.value == 2
+
+
+def test_transit_swings_round_the_base(rig):
+    """From the dice tower to the far corner of the board the straight line passes
+    right over the arm's own base; the controller has to go round it."""
+    ctl = rig.ctl
+    sent = []
+    orig = rig.arm.move_to
+
+    def spy(x, y, z, *a, **k):
+        sent.append((x, y))
+        return orig(x, y, z, *a, **k)
+
+    rig.arm.move_to = spy
+    try:
+        m = rig.geom.tower_mouth()
+        ctl.move_to(np.array([m.x, m.y, m.z + 12.0]))
+        ctl.lift()
+        sent.clear()
+        far = rig.geom.pose(Slot(Place.POINT, 24, 0, Color.BLACK)).xy()
+        ctl.move_to(np.array([far[0], far[1], 30.0]))
+    finally:
+        rig.arm.move_to = orig
+    r = [math.hypot(x, y) for x, y in sent]
+    assert min(r) > 90.0
+
+
+def test_clear_of_keeps_off_a_crowding_neighbour():
+    cd = 35.0
+    slot = np.array([100.0, 100.0])
+    neighbour = np.array([100.0, 100.0 - cd + 3.0])  # left 3 mm into my slot
+    out = clear_of(slot, [neighbour], cd)
+    assert np.linalg.norm(out - neighbour) >= cd - 1e-9  # touching, not overlapping
+    assert np.linalg.norm(out - slot) <= 3.0 + 1e-9
+    # Nothing nearby: stays put. Something far into the slot: moves at most 3 mm.
+    assert np.allclose(clear_of(slot, [np.array([300.0, 300.0])], cd), slot)
+    assert np.linalg.norm(clear_of(slot, [np.array([100.0, 100.0 - cd + 9.0])], cd) - slot) <= 3.0 + 1e-9
+
+
+def test_pick_finds_a_checker_riding_one_layer_up(rig):
+    from robotgammon.core.position import INITIAL_SIDE
+    from robotgammon.sim.world import Checker
+
+    w = rig.world
+    w.set_position(INITIAL_SIDE, INITIAL_SIDE)
+    src = Slot(Place.POINT, 6, 4, Color.WHITE)  # top of the five on my 6-point
+    top = w.find_checker(src, Color.WHITE)
+    # Someone slid an extra checker under it: it now sits a layer higher than the
+    # game record says.
+    under = Checker(Color.WHITE, top.pos.copy(), uid=999, thickness=w.ct)
+    top.pos = top.pos + np.array([0.0, 0.0, w.ct])
+    w.checkers.append(under)
+    ex = Executor(rig.manip, lambda slot, color: w.find_checker(slot, color).pos[:2])
+    res = ex.run_one(Transfer(Color.WHITE, src, Slot(Place.POINT, 3, 0, Color.WHITE), "move"))
+    assert res.attempts == 2
+    assert w.find_checker(Slot(Place.POINT, 3, 0, Color.WHITE), Color.WHITE) is top
+
+
+@pytest.mark.slow
+def test_one_game_with_the_camera_in_the_loop(rig):
+    pytest.importorskip("cv2")
+    mgr, human, table, rig = make_sim_session(seed=0, perception="render", rig=rig)
+    res = play_sim_match(mgr, human, table, length=1)
+    assert res.misreads == 0
+    assert _board_matches_game(mgr, rig.world)

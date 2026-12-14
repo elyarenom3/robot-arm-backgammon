@@ -1,0 +1,625 @@
+"""The game manager: one physical game of backgammon, start to finish.
+
+It is written as plain sequential code rather than a table of states, because a game
+really is sequential: set up, opening roll, then turns until someone wins. The waits
+inside it (for dice to settle, for the human to finish moving) poll the camera, so on
+the real rig and in the simulator the same code runs; in the simulator every frame I
+capture also lets the simulated human take one step.
+
+How each side's turn works physically:
+
+Robot's turn
+  1. cube: the engine decides; if I double, I slide the cube to the human and ask;
+  2. roll: I pick both dice out of the tray and drop them down the tower, then read
+     them (cocked or unreadable means roll again);
+  3. move: the engine picks the play, the planner turns it into transfers, and I pick
+     each checker where the camera saw it at the start of the turn;
+  4. check: I park out of the way, look once, and fix anything placed badly.
+
+Human's turn
+  1. they either double (button or voice) or roll the dice down the tower;
+  2. I read the dice when they have settled;
+  3. I watch: while hands are over the board nothing counts; when the table is still I
+     ask the estimator which legal move this is. Two still frames agreeing with high
+     confidence and the move is accepted. If it looks like a partial move I keep
+     waiting; if nothing legal fits I say so; if I am unsure I ask.
+"""
+
+from __future__ import annotations
+
+import enum
+import json
+import math
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ..core.game import Game
+from ..core.match import MatchState
+from ..core.moves import Play
+from ..core.notation import format_play
+from ..core.position import INITIAL_SIDE, Color, Position
+from ..engine.base import Engine
+from ..manip.executor import Executor, clear_of
+from ..manip.planner import plan_play
+from ..manip.primitives import ManipulationError
+from ..play.players import EnginePlayer, cube_context
+from ..records.log import MatchLog
+from ..rig.geometry import Place
+from .interaction import Interaction
+from .table import Table
+
+Listener = Callable[[str, dict], None]
+
+
+class Phase(enum.Enum):
+    SETUP = "setup"
+    OPENING = "opening"
+    ROBOT_CUBE = "robot_cube"
+    ROBOT_ROLL = "robot_roll"
+    ROBOT_MOVE = "robot_move"
+    HUMAN_CUBE_OR_ROLL = "human_cube_or_roll"
+    HUMAN_MOVE = "human_move"
+    WAIT_HELP = "wait_help"
+    GAME_OVER = "game_over"
+
+
+class NeedHelp(RuntimeError):
+    pass
+
+
+@dataclass
+class ManagerConfig:
+    robot_color: Color = Color.WHITE
+    accept_confidence: float = 0.97
+    stable_frames: int = 2
+    max_frames: int = 600  # per wait
+    dice_retries: int = 3
+    illegal_margin: float = 8.0  # log-likelihood gap that means "no legal move fits"
+    fit_margin: float = 6.0  # a move must explain the image this close to the best free fit
+    ask_after_static: int = 12  # still frames without a confident move before asking
+    prior_temperature: float = 0.15
+    place_tol: float = 3.0
+    frame_interval: float = 0.0  # seconds between polls on the real rig
+
+
+@dataclass
+class TurnStats:
+    color: str
+    dice: tuple[int, int] | None = None
+    play: str = ""
+    seconds: float = 0.0
+    frames: int = 0
+    confidence: float = float("nan")
+    transfers: int = 0
+    corrections: int = 0
+    rerolls: int = 0
+    notes: list[str] = field(default_factory=list)
+
+
+class GameManager:
+    def __init__(self, table: Table, perception, robot: EnginePlayer, interaction: Interaction,
+                 config: ManagerConfig | None = None, prior_engine: Engine | None = None,
+                 listeners: list[Listener] | None = None, log: MatchLog | None = None):
+        self.table = table
+        self.per = perception
+        self.robot = robot
+        self.io = interaction
+        self.cfg = config or ManagerConfig()
+        self.prior_engine = prior_engine
+        self.listeners = listeners or []
+        self.log = log
+        self.geom = table.geom
+        self.robot_color = self.cfg.robot_color
+        self.human_color = self.robot_color.other
+        self.phase = Phase.SETUP
+        self.dice_xy: list = []
+        self.cube_where = "centre"
+        self.turns: list[TurnStats] = []
+        self.game: Game | None = None
+        self._last_img = None
+
+    # ------------------------------------------------------------------ plumbing
+    def emit(self, event: str, **payload) -> None:
+        payload.setdefault("phase", self.phase.value)
+        if self.game is not None:
+            payload.setdefault("board", {"white": list(self.game.white), "black": list(self.game.black)})
+            payload.setdefault("score", {c.name.lower(): self.game.match.score[c] for c in Color})
+            payload.setdefault("cube", {"value": self.game.cube.value,
+                                        "owner": None if self.game.cube.owner is None else self.game.cube.owner.name.lower()})
+        for fn in self.listeners:
+            try:
+                fn(event, payload)
+            except Exception as e:  # a broken listener must not stop the game
+                print(f"listener error on {event}: {e}")
+
+    def say(self, text: str, **meta) -> None:
+        self.io.say(text, **meta)
+        self.emit("say", text=text)
+
+    def _frame(self):
+        if self.cfg.frame_interval:
+            self.table.wait(self.cfg.frame_interval)
+        img = self.table.capture()
+        self._last_img = img
+        return img
+
+    def _sides(self) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        return self.game.white, self.game.black
+
+    # ------------------------------------------------------------------ match / game
+    def play_match(self, length: int, jacoby: bool = True, use_cube: bool = True, max_games: int = 1) -> MatchState:
+        match = MatchState(length=length, jacoby=jacoby, use_cube=use_cube)
+        games = 0
+        self.say("Let's play." if length == 0 else f"Let's play a {length}-point match.")
+        while not match.is_over():
+            self.play_game(match)
+            games += 1
+            if match.is_money and games >= max_games:
+                break
+        self.emit("match_over", winner=None if match.winner() is None else match.winner().name.lower())
+        return match
+
+    def play_game(self, match: MatchState) -> Game:
+        self.game = Game(match=match)
+        if self.log is not None:
+            self.log.start_game(self.game)
+        self.setup()
+        self.opening()
+        while not self.game.is_over:
+            if self.game.turn is self.robot_color:
+                self.robot_turn()
+            else:
+                self.human_turn()
+        self.phase = Phase.GAME_OVER
+        g = self.game
+        who = "I" if g.winner is self.robot_color else "You"
+        kind = {1: "", 2: " a gammon", 3: " a backgammon"}[int(g.result)]
+        self.say(f"{who} win{kind}, {g.points} point{'s' if g.points != 1 else ''}.")
+        self.emit("game_over", winner=g.winner.name.lower(), points=g.points, result=int(g.result))
+        return g
+
+    # ------------------------------------------------------------------ setup
+    def setup(self) -> None:
+        """Make sure the board starts in the opening position."""
+        self.phase = Phase.SETUP
+        self.emit("setup")
+        for attempt in range(self.cfg.max_frames):
+            img = self._frame()
+            view = self.per.board(img)
+            w, b, _ = self.per.estimator.resync(view.observation, hint=(INITIAL_SIDE, INITIAL_SIDE))
+            if (w, b) == (INITIAL_SIDE, INITIAL_SIDE):
+                self.cube_where = "centre"
+                return
+            if attempt == 0:
+                self.say("Could you set the board up for a new game? Tell me when it's ready.")
+            ev = self.io.poll()
+            if ev is not None and ev.kind == "done":
+                continue
+        raise NeedHelp("the board never reached the starting position")
+
+    # ------------------------------------------------------------------ dice
+    def read_dice(self, roller: str) -> tuple[int, int]:
+        """Read two dice once they have settled. Returns them in tray order (left to
+        right as the camera sees them). Cocked dice mean a reroll by whoever rolled."""
+        for _ in range(self.cfg.dice_retries * 3):
+            img = self._frame()
+            r1 = self.per.dice(img)
+            img = self._frame()
+            r2 = self.per.dice(img)
+            if r1.ok and r2.ok and r1.values == r2.values:
+                self.dice_xy = [d.xy for d in r2.dice]
+                return r2.values[0], r2.values[1]
+            if r2.any_cocked:
+                self.dice_xy = [d.xy for d in r2.dice]
+                raise _Cocked()
+        ans = self.io.ask("I can't read the dice. What do they say?", [f"{a}{b}" for a in range(1, 7) for b in range(a, 7)])
+        if ans is None:
+            raise NeedHelp("dice unreadable")
+        return int(ans[0]), int(ans[1])
+
+    def locate_dice(self) -> list:
+        """Where the dice are now, readable or not (so I can pick them up)."""
+        r = self.per.dice(self._frame())
+        self.dice_xy = [d.xy for d in r.dice]
+        return self.dice_xy
+
+    def robot_roll(self) -> tuple[int, int]:
+        for _attempt in range(self.cfg.dice_retries):
+            if len(self.dice_xy) != 2:
+                self.locate_dice()
+            if len(self.dice_xy) != 2:
+                self.ask_for_help("I can only see one die. Could you put both in the tray and press done?")
+                self.locate_dice()
+                continue
+            n = self.table.robot_roll(list(self.dice_xy))
+            if n < 2:
+                self.ask_for_help("I couldn't get hold of a die. Could you drop both down the tower for me and press done?")
+            try:
+                return self.read_dice("robot")
+            except _Cocked:
+                self.say("One of them is cocked. Rolling again.")
+                if self.turns:
+                    self.turns[-1].rerolls += 1
+        raise NeedHelp("could not get a clean roll")
+
+    # ------------------------------------------------------------------ opening
+    def opening(self) -> None:
+        self.phase = Phase.OPENING
+        self.say("Opening roll. I'll roll both: the die nearer me is mine.")
+        while True:
+            d = self.robot_roll()
+            xy = list(self.dice_xy)
+            if len(xy) == 2:
+                mine_first = xy[0][1] <= xy[1][1]
+            else:
+                mine_first = True
+            robot_die, human_die = (d[0], d[1]) if mine_first else (d[1], d[0])
+            w, b = (robot_die, human_die) if self.robot_color is Color.WHITE else (human_die, robot_die)
+            if self.game.opening_roll(w, b):
+                break
+            self.say(f"Both {robot_die}s. Again.")
+        first = "I" if self.game.turn is self.robot_color else "You"
+        self.say(f"I rolled {robot_die}, you rolled {human_die}. {first} go first with {self.game.dice[0]}-{self.game.dice[1]}.")
+        self.emit("opening", dice=list(self.game.dice), first=self.game.turn.name.lower())
+
+    # ------------------------------------------------------------------ robot's turn
+    def robot_turn(self) -> None:
+        g = self.game
+        stats = TurnStats("robot")
+        self.turns.append(stats)
+        t0 = time.time()
+        if g.dice is None:
+            self.phase = Phase.ROBOT_CUBE
+            if g.match.doubling_allowed() and g.cube.can_double(self.robot_color) and self.robot.should_double(g):
+                if self.robot_double():
+                    stats.seconds = time.time() - t0
+                    return
+            self.phase = Phase.ROBOT_ROLL
+            d = self.robot_roll()
+            g.roll(*d)
+            self.emit("roll", by="robot", dice=list(d))
+        stats.dice = tuple(g.dice)
+        plays = g.legal_plays()
+        if len(plays) == 1 and not plays[0].submoves:
+            self.say(f"{g.dice[0]}-{g.dice[1]}. I can't move.")
+            g.play(plays[0])
+            self.emit("move", by="robot", play="", text="no move")
+            return
+        play = plays[0] if len(plays) == 1 else self.robot.choose_play(g)
+        text = format_play(play.submoves)
+        stats.play = text
+        self.say(f"{g.dice[0]}-{g.dice[1]}. I play {text}.", play=text)
+        self.phase = Phase.ROBOT_MOVE
+        before_w, before_b = self._sides()
+        transfers = plan_play(before_w, before_b, self.robot_color, play, self.geom)
+        stats.transfers = len(transfers)
+        start_view = self.per.board(self._frame())
+        executor = Executor(self.table.manip, lambda slot, color: self.per.locate(slot, color, start_view),
+                            place_tol=self.cfg.place_tol, verify_every=False,
+                            place_adjust=self._placement_adjuster(start_view))
+        results = []
+        try:
+            results = self.table.execute(transfers, executor)
+        except ManipulationError as e:
+            res_w, res_b = _after(before_w, before_b, self.robot_color, play)
+            self.ask_for_help(f"I fumbled that ({e}). Could you finish {text} for me and press done?",
+                              expected=(res_w, res_b))
+        g.play(play)
+        targets = {id(r.transfer): r.target_xy for r in results or [] if r.target_xy is not None}
+        stats.corrections += self.verify_robot_move(transfers, targets)
+        self.dice_xy = []  # the dice haven't moved, but look again before the next roll
+        stats.seconds = time.time() - t0
+        self.emit("move", by="robot", play=text, ranking=self._ranking_payload())
+
+    def _ranking_payload(self) -> list:
+        out = []
+        for m in (self.robot.last_ranking or [])[:5]:
+            out.append({"play": format_play(m.play.submoves), "equity": round(float(m.equity), 3),
+                        "win": round(float(m.probs.win), 3) if m.probs is not None else None})
+        return out
+
+    def _placement_adjuster(self, view):
+        """Placement targets nudged clear of the checkers I can see, so a neighbour a
+        person left a few mm off its slot doesn't make me land on its rim."""
+        seen = [np.array([d.x, d.y], float) for d in getattr(view, "detections", [])]
+        placed: list = []
+        geom = self.geom
+
+        def adjust(t, xy, picked):
+            if picked is not None and seen:
+                # The checker I'm holding is no longer an obstacle where it was.
+                i = int(np.argmin([np.linalg.norm(o - picked) for o in seen]))
+                if np.linalg.norm(seen[i] - picked) < geom.cd * 0.5:
+                    seen.pop(i)
+            out = np.asarray(xy, float)
+            if t.dst.place is Place.POINT and geom.pose(t.dst).z < geom.ct + 0.5:
+                out = clear_of(out, seen + placed, geom.cd)
+            placed.append(out)
+            return out
+
+        return adjust
+
+    def verify_robot_move(self, transfers, targets: dict | None = None) -> int:
+        """Look at the board with the arm out of the way; re-place anything that is off
+        its slot. Returns how many corrections I made."""
+        self.table.park()
+        targets = targets or {}
+        corrections = 0
+        for _round in range(2):
+            view = self.per.board(self._frame())
+            bad = []
+            for t in transfers:
+                seen = self.per.locate(t.dst, t.color, view)
+                target = targets.get(id(t), self.geom.pose(t.dst).xy())
+                if seen is None or float(np.linalg.norm(seen - target)) > self.cfg.place_tol:
+                    bad.append((t, seen, target))
+            if not bad:
+                break
+            for t, seen, target in bad:
+                if seen is None:
+                    continue
+                pose = self.geom.pose(t.dst)
+                if self.table.manip.pick(seen, pose.z) is not False:
+                    self.table.manip.place(target, pose.z)
+                    corrections += 1
+            self.table.park()
+        # Last word: does the whole board look like what the game record says?
+        w, b = self._sides()
+        view = self.per.board(self._frame())
+        rw, rb, _ = self.per.estimator.resync(view.observation, hint=(w, b))
+        if (rw, rb) != (w, b):
+            self.ask_for_help("Something on the board doesn't look like I left it. Could you check my last move and press done?",
+                              expected=(w, b))
+        return corrections
+
+    def robot_double(self) -> bool:
+        """Offer the cube. Returns True if the game ended (the human dropped)."""
+        g = self.game
+        g.double()
+        value = g.cube.value * 2
+        self.emit("double", by="robot", value=value)
+        moved = self.table.move_cube(self.cube_where, "human")
+        if moved:
+            self.cube_where = "human"
+        ans = self.io.ask(f"I double to {value}. Take or drop?", ["take", "drop"])
+        if ans == "take":
+            g.take()
+            self.say(f"Good, the cube's yours at {value}.")
+            self.emit("take", by="human", value=value)
+            return False
+        g.drop()
+        self.say("Fair enough. That one's mine.")
+        self.emit("drop", by="human")
+        return True
+
+    # ------------------------------------------------------------------ human's turn
+    def human_turn(self) -> None:
+        g = self.game
+        stats = TurnStats("human")
+        self.turns.append(stats)
+        t0 = time.time()
+        frames_before = 0
+        if g.dice is None:
+            self.phase = Phase.HUMAN_CUBE_OR_ROLL
+            self.emit("your_turn")
+            outcome = self.wait_for_roll_or_double()
+            if outcome == "game_over":
+                return
+            d = outcome
+            g.roll(*d)
+            self.emit("roll", by="human", dice=list(d))
+        stats.dice = tuple(g.dice)
+        plays = g.legal_plays()
+        if len(plays) == 1 and not plays[0].submoves:
+            self.say(f"{g.dice[0]}-{g.dice[1]}: no legal move for you, sorry.")
+            g.play(plays[0])
+            self.emit("move", by="human", play="", text="no move")
+            return
+        self.phase = Phase.HUMAN_MOVE
+        play, conf, frames = self.watch_human_move()
+        frames_before += frames
+        text = format_play(play.submoves)
+        stats.play, stats.confidence, stats.frames = text, conf, frames_before
+        g.play(play)
+        stats.seconds = time.time() - t0
+        self.say(f"You played {text}.", play=text)
+        self.emit("move", by="human", play=text, confidence=round(conf, 4))
+
+    def wait_for_roll_or_double(self):
+        """Wait until the human rolls (new dice in the tray) or doubles."""
+        g = self.game
+        last = [tuple(np.round(xy, 0)) for xy in self.dice_xy]
+        for _ in range(self.cfg.max_frames):
+            ev = self.io.poll()
+            if ev is not None and ev.kind == "double":
+                if g.match.doubling_allowed() and g.cube.can_double(self.human_color):
+                    if self.human_double():
+                        return "game_over"
+                    continue
+                self.say("You can't double right now.")
+            if ev is not None and ev.kind == "resign":
+                if self.consider_resignation(ev.data.get("level", 1)):
+                    return "game_over"
+            img = self._frame()
+            r = self.per.dice(img)
+            now = [tuple(np.round(d.xy, 0)) for d in r.dice]
+            if len(r.dice) == 2 and _moved(last, now):
+                try:
+                    return self.read_dice("human")
+                except _Cocked:
+                    self.say("One's cocked. Roll again please.")
+                    last = now
+        raise NeedHelp("waited too long for a roll")
+
+    def human_double(self) -> bool:
+        g = self.game
+        g.double()
+        value = g.cube.value * 2
+        self.emit("double", by="human", value=value)
+        if self.robot.should_take(g):
+            g.take()
+            # The human turned the cube and slid it over; it stays on my side.
+            self.cube_where = "robot"
+            self.say(f"I take. The cube's on {value}.")
+            self.emit("take", by="robot", value=value)
+            return False
+        g.drop()
+        self.say("I'll pass on that one. Your game.")
+        self.emit("drop", by="robot")
+        return True
+
+    def consider_resignation(self, level: int) -> bool:
+        """Accept a resignation if it gives me at least what I expect to win."""
+        from ..core.position import GameResult
+
+        g = self.game
+        pos = g.position(self.robot_color)
+        if g.turn is not self.robot_color:
+            # evaluate() is from the side to move; flip it when it's the human's turn
+            probs = self.robot.engine.evaluate(g.position(self.human_color), cube_context(g, self.human_color)).flip()
+        else:
+            probs = self.robot.engine.evaluate(pos, cube_context(g, self.robot_color))
+        expected = probs.equity  # cubeless points per cube unit if we play on
+        if level >= expected - 0.02:
+            g.resign(self.human_color, GameResult(level))
+            g.accept_resignation()
+            self.say("I accept. Thanks for the game.")
+            return True
+        self.say("No thanks, I'd rather play it out.")
+        return False
+
+    def _equities(self, pos: Position, dice) -> dict | None:
+        if self.prior_engine is None:
+            return None
+        try:
+            ranked = self.prior_engine.rank_plays(pos, dice, cube_context(self.game, self.human_color))
+        except Exception:
+            return None
+        return {m.play.result: float(m.equity) for m in ranked}
+
+    def watch_human_move(self) -> tuple[Play, float, int]:
+        g = self.game
+        w, b = self._sides()
+        pos = g.position(self.human_color)
+        equities = self._equities(pos, g.dice)
+        # The reference for spotting hands is the last frame from before this phase
+        # (the dice read): by the time I look again the human may be reaching in.
+        img = self._last_img if self._last_img is not None else self._frame()
+        self.per.hands.set_background(img)
+        streak: tuple | None = None
+        streak_n = 0
+        static_without_move = 0
+        said_illegal = False
+        for frame in range(1, self.cfg.max_frames + 1):
+            img = self._frame()
+            hands = self.per.hands.watch(img)
+            ev = self.io.poll()
+            done = ev is not None and ev.kind == "done"
+            if hands and not done:
+                streak, streak_n = None, 0
+                continue
+            view = self.per.board(img)
+            if _in_flux(view.observation) and not done:
+                # Two colours on one point: a hit half done. Nothing to judge yet.
+                streak, streak_n = None, 0
+                continue
+            est = self.per.estimator.after_roll(w, b, self.human_color, g.dice, view.observation,
+                                                equities=equities, temperature=self.cfg.prior_temperature)
+            best = est.best
+            key = (best.white, best.black)
+            if best.label == "move" and not done and not self._explains(best, view.observation):
+                # Most likely legal move, but the picture fits some other arrangement of
+                # 30 checkers much better: something is half done in a way I didn't model.
+                streak, streak_n = None, 0
+                continue
+            if best.label == "move" and (est.confidence >= self.cfg.accept_confidence or (done and est.confidence > 0.6)):
+                streak_n = streak_n + 1 if key == streak else 1
+                streak = key
+                if streak_n >= self.cfg.stable_frames or done:
+                    return best.play, est.confidence, frame
+                continue
+            streak, streak_n = None, 0
+            static_without_move += 1
+            # Does anything legal fit at all, or is that an illegal (or mis-set) move?
+            if not said_illegal and static_without_move >= 3:
+                rw, rb, _ = self.per.estimator.resync(view.observation)
+                free = self.per.estimator.loglik(rw, rb, view.observation)
+                if free - (best.log_lik) > self.cfg.illegal_margin and best.label != "partial":
+                    self.say(f"That doesn't look like a legal {g.dice[0]}-{g.dice[1]} to me. Could you check it?")
+                    said_illegal = True
+            if static_without_move >= self.cfg.ask_after_static or done:
+                choice = self.ask_which_move(est)
+                if choice is not None:
+                    return choice, est.confidence, frame
+                static_without_move = 0
+        raise NeedHelp("never saw a complete move")
+
+    def _explains(self, cand, obs) -> bool:
+        """Does this candidate explain the image nearly as well as the best
+        unconstrained fit (any 15 + 15 checkers)?"""
+        rw, rb, _ = self.per.estimator.resync(obs, hint=(cand.white, cand.black))
+        free = self.per.estimator.loglik(rw, rb, obs)
+        return free - cand.log_lik < self.cfg.fit_margin
+
+    def ask_which_move(self, est) -> Play | None:
+        moves = [c for c in est.candidates if c.label == "move"][:3]
+        if not moves:
+            return None
+        opts = [format_play(c.play.submoves) for c in moves] + ["not yet"]
+        ans = self.io.ask("Which move did you play?", opts)
+        for c, o in zip(moves, opts):
+            if ans == o:
+                return c.play
+        return None
+
+    def ask_for_help(self, text: str, expected: tuple | None = None) -> None:
+        """Stop and ask the human to sort something out by hand. `expected` is the
+        board as it should be once they have (for the side screen, and the simulator)."""
+        prev = self.phase
+        self.phase = Phase.WAIT_HELP
+        if expected is None and self.game is not None:
+            expected = self._sides()
+        self.emit("help", text=text, expected=None if expected is None else (list(expected[0]), list(expected[1])))
+        ans = self.io.ask(text, ["done"])
+        if ans != "done":
+            raise NeedHelp(text)
+        self.phase = prev
+
+    # ------------------------------------------------------------------ records
+    def telemetry(self) -> list[dict]:
+        return [t.__dict__ for t in self.turns]
+
+    def save_telemetry(self, path) -> None:
+        with open(path, "w") as f:
+            for t in self.turns:
+                d = dict(t.__dict__)
+                if isinstance(d.get("confidence"), float) and math.isnan(d["confidence"]):
+                    d["confidence"] = None
+                f.write(json.dumps(d) + "\n")
+
+
+class _Cocked(Exception):
+    pass
+
+
+def _after(white, black, mover: Color, play: Play) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    r = play.result
+    return (r.me, r.opp) if mover is Color.WHITE else (r.opp, r.me)
+
+
+def _in_flux(obs) -> bool:
+    return any(k[0] == "point" and v[0] and v[1] for k, v in obs.counts.items())
+
+
+def _moved(before: list, now: list, tol: float = 4.0) -> bool:
+    if len(before) != len(now):
+        return True
+    a = sorted(before)
+    b = sorted(now)
+    return any(math.dist(p, q) > tol for p, q in zip(a, b))
+
+
+__all__ = ["GameManager", "ManagerConfig", "NeedHelp", "Phase"]
