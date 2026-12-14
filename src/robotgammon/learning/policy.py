@@ -28,7 +28,12 @@ class LeRobotPolicy:
         self.policy.eval()
         self.pre, self.post = make_pre_post_processors(
             policy_cfg=cfg, pretrained_path=path, preprocessor_overrides={"device_processor": {"device": device}})
-        self.keys = set(cfg.input_features)
+        # A policy fine-tuned with --rename_map (SmolVLA wants camera1, not overhead) keeps
+        # the renaming in its preprocessor, so the old names have to get through to it.
+        renames = {}
+        for step in getattr(self.pre, "steps", []):
+            renames.update(getattr(step, "rename_map", None) or {})
+        self.keys = set(cfg.input_features) | set(renames)
         self.device = torch.device(device)
         self.task = task
         self.robot_type = robot_type
