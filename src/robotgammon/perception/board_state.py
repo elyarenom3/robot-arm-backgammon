@@ -257,14 +257,23 @@ class BoardStateEstimator:
         if partial:
             seen = set(finals) | {(tuple(white), tuple(black))}
             parts = []
+
+            def add(p: Position) -> None:
+                key = _sides(mover, p)
+                if key not in seen:
+                    seen.add(key)
+                    parts.append(Candidate(tuple(key[0]), tuple(key[1]), "partial", None))
+
             for pl in plays:
                 cur = pos
-                for sm in pl.submoves[:-1]:
+                for i, sm in enumerate(pl.submoves):
+                    if sm.hit:
+                        # People often lift the blot off first and only then bring
+                        # their own checker in: the victim is on the bar already.
+                        add(_hit_only(cur, sm))
                     cur = _apply_submove(cur, sm)
-                    key = _sides(mover, cur)
-                    if key not in seen:
-                        seen.add(key)
-                        parts.append(Candidate(tuple(key[0]), tuple(key[1]), "partial", None))
+                    if i < len(pl.submoves) - 1:
+                        add(cur)
             for c in parts:
                 c.log_prior = math.log(p_partial) - math.log(len(parts))
             cands += parts
@@ -365,6 +374,14 @@ def _region_totals(white, black) -> dict[RegionKey, tuple[int, int]]:
         out.setdefault(("bar", color), [0, 0])[ci] += side[24]
         out.setdefault(("off", color), [0, 0])[ci] += 15 - sum(side)
     return {k: (v[0], v[1]) for k, v in out.items()}
+
+
+def _hit_only(pos: Position, sm) -> Position:
+    """The blot a submove hits moved to the bar, the hitter not moved yet."""
+    me, opp = list(pos.me), list(pos.opp)
+    opp[25 - sm.dst - 1] -= 1
+    opp[24] += 1
+    return Position(tuple(me), tuple(opp))
 
 
 def _apply_submove(pos: Position, sm) -> Position:

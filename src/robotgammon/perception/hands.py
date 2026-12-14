@@ -4,6 +4,13 @@ During the robot's turn nothing on the table should change except what the arm d
 I keep a background frame from the moment the arm started, and anything that differs
 from it by a lot, outside the arm's own footprint, counts as an intrusion. A hand
 within `dilation` mm of the arm's planned path pauses the arm (ArmController.is_clear).
+
+While the human moves, the question is different: is a hand over the board right now?
+Moved checkers change the picture for good, so there I keep the reference rolling:
+every frame that is calm (nothing hand-sized, and the same as the frame before)
+becomes the new background. A blob only counts as a hand if it is bigger than about
+three checkers (`min_area_mm2`, measured at hand height), so a checker that moved
+never looks like one.
 """
 
 from __future__ import annotations
@@ -22,15 +29,27 @@ except ImportError:  # pragma: no cover
 
 class HandWatcher:
     def __init__(self, cam: BoardCamera, dilation: float = 100.0, hand_height: float = 60.0,
-                 thresh: float = 40.0, min_area_px: int = 1500, scale: float = 0.5):
+                 thresh: float = 40.0, min_area_mm2: float = 3000.0, scale: float = 0.5,
+                 min_area_px: float | None = None):
         self.cam = cam
         self.dilation = dilation
         self.hand_height = hand_height
         self.thresh = thresh
-        self.min_area_px = min_area_px
+        self._scale_px_per_mm = self._px_per_mm()
+        self.min_area_px = min_area_px if min_area_px is not None else min_area_mm2 * self._scale_px_per_mm ** 2
         self.scale = scale
         self.background: np.ndarray | None = None
+        self._prev: np.ndarray | None = None
+        self._still = 0
         self.last_regions: list[np.ndarray] = []
+
+    def _px_per_mm(self) -> float:
+        """Image scale at hand height, near the middle of the view."""
+        K = self.cam.intr.k
+        centre = self.cam.pixel_to_board(np.array([[K[0, 2], K[1, 2]]]), self.hand_height)[0]
+        pts = np.array([centre, centre + np.array([100.0, 0.0, 0.0])])
+        px = self.cam.project(pts)
+        return float(np.linalg.norm(px[1] - px[0])) / 100.0
 
     def _prep(self, img: np.ndarray) -> np.ndarray:
         small = cv2.resize(img, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
@@ -38,6 +57,27 @@ class HandWatcher:
 
     def set_background(self, img: np.ndarray) -> None:
         self.background = self._prep(img)
+        self._prev = self.background
+        self._still = 0
+
+    def watch(self, img: np.ndarray, settle_frames: int = 3) -> list[np.ndarray]:
+        """Hands over the board now, with the rolling reference described above.
+
+        Several checkers changed close together (a hit, a stack rebuilt) can add up to
+        a hand-sized difference that never goes away. Nobody holds a hand perfectly
+        still for `settle_frames` frames, so a table that has stopped changing that
+        long becomes the reference whatever it shows."""
+        regions = self.regions(img)
+        cur = self._prep(img)
+        still = self._prev is not None and \
+            float(np.percentile(np.linalg.norm(cur - self._prev, axis=2), 99.5)) < self.thresh
+        self._still = self._still + 1 if still else 0
+        if still and (not regions or self._still >= settle_frames):
+            self.background = cur
+            regions = []
+            self.last_regions = []
+        self._prev = cur
+        return regions
 
     def regions(self, img: np.ndarray, ignore_mask: np.ndarray | None = None) -> list[np.ndarray]:
         """Board-frame outlines (at hand height) of whatever has appeared."""
@@ -51,6 +91,10 @@ class HandWatcher:
             ig = cv2.resize(ignore_mask, (mask.shape[1], mask.shape[0]), interpolation=cv2.INTER_NEAREST)
             mask[ig > 0] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        # A hand over a board of similar colours breaks into pieces; close the gaps
+        # (about 25 mm) so the pieces count as one hand.
+        k = max(3, int(round(25.0 * self._scale_px_per_mm * self.scale)) | 1)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         out = []
         for c in cnts:
