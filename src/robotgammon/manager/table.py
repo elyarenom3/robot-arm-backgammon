@@ -30,7 +30,9 @@ class Table(abc.ABC):
         return executor.run(transfers)
 
     def robot_roll(self, dice_xy: list) -> int:
-        return self.manip.roll_dice(dice_xy)
+        # The learned dice skill, if one is plugged in (it falls back to suction itself).
+        roller = getattr(self, "dice_roller", None) or self.manip
+        return roller.roll_dice(dice_xy)
 
     def move_cube(self, src: str, dst: str, src_xy=None) -> bool:
         return self.manip.move_cube(src, dst, src_xy)
@@ -59,8 +61,45 @@ class CameraTable(Table):
             self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
         for _ in range(warmup):
             self.cap.read()
+        self._stream = None
+
+    def start_stream(self) -> None:
+        """Read the camera continuously on a thread and keep the newest frame. A policy
+        or a recorder running at 30 Hz needs every frame; the game doesn't, but it
+        gets fresher ones this way too."""
+        import threading
+
+        if self._stream is not None:
+            return
+        self._cond = threading.Condition()
+        self._frame, self._seq = None, 0
+        self._stream = threading.Thread(target=self._pump, name="camera", daemon=True)
+        self._stream.start()
+
+    def _pump(self) -> None:
+        while self._stream is not None:
+            ok, frame = self.cap.read()
+            if not ok:
+                time.sleep(0.01)  # a camera that has gone away; don't spin on it
+                continue
+            with self._cond:
+                self._frame, self._seq = frame, self._seq + 1
+                self._cond.notify_all()
+
+    def latest(self) -> np.ndarray | None:
+        """The newest frame without waiting (streaming only)."""
+        if self._stream is None:
+            return self.capture()
+        with self._cond:
+            return self._frame
 
     def capture(self) -> np.ndarray | None:
+        if self._stream is not None:
+            # A frame that was exposed after I asked, not one already in flight.
+            with self._cond:
+                seq = self._seq
+                self._cond.wait_for(lambda: self._seq >= seq + 2, timeout=1.0)
+                return None if self._frame is None else self._frame.copy()
         # Drop buffered frames so I see the table as it is now, not 100 ms ago.
         for _ in range(2):
             self.cap.grab()
@@ -68,4 +107,7 @@ class CameraTable(Table):
         return frame if ok else None
 
     def close(self) -> None:
+        t, self._stream = self._stream, None
+        if t is not None:
+            t.join(timeout=1.0)
         self.cap.release()

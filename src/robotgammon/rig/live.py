@@ -108,7 +108,7 @@ class LiveRig:
     perception: object = None
 
     def close(self) -> None:
-        for thing in (self.vacuum, self.driver, getattr(self.table, "cap", None)):
+        for thing in (self.vacuum, self.driver, self.table):
             try:
                 if hasattr(thing, "close"):
                     thing.close()

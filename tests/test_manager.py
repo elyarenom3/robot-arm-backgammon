@@ -247,3 +247,48 @@ def test_session_files_hold_the_metrics(rig, tmp_path):
     for heading in ("## Arm", "## Eyes", "## Help needed", "## Dice", "## Your play"):
         assert heading in text
     assert "Game 1: PR 0.0" in text
+
+
+class _FakeCap:
+    """A camera that numbers its frames, so I can tell which one I got."""
+
+    def __init__(self, *_):
+        self.n = 0
+        self.released = False
+
+    def set(self, *_):
+        return True
+
+    def grab(self):
+        self.n += 1
+        return True
+
+    def read(self):
+        import time
+
+        time.sleep(0.002)
+        self.n += 1
+        return True, np.full((4, 4, 3), self.n % 256, np.uint8)
+
+    def release(self):
+        self.released = True
+
+
+def test_streaming_camera_hands_over_fresh_frames(rig, monkeypatch):
+    import cv2
+
+    from robotgammon.manager.table import CameraTable
+
+    monkeypatch.setattr(cv2, "VideoCapture", _FakeCap)
+    table = CameraTable(rig.geom, rig.manip, warmup=0)
+    table.start_stream()
+    try:
+        first = table.capture()
+        seen = table._seq
+        second = table.capture()
+        assert first is not None and second is not None
+        assert table._seq >= seen + 2  # waited for a frame exposed after the ask
+        assert second is not table.latest()  # the copy is mine to keep
+    finally:
+        table.close()
+    assert table.cap.released and table._stream is None

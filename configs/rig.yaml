@@ -90,3 +90,8 @@ safety:
   hand_dilation: 100.0     # pause the arm if a hand comes within this of the planned path
   max_speed: 150.0         # mm/s in Cartesian moves
   descend_speed: 20.0
+
+learning:
+  grasp_timeout: 8.0       # seconds a learned dice policy gets to close the jaw on a die before suction takes over
+  grip_margin: 0.12        # rad: the jaw has to stop this far short of where it was told to go to count as holding
+  gripper_load_min: null   # set once I've read the jaw servo's load with and without a die in it

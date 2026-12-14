@@ -4,7 +4,9 @@
     rig arm      calibrate where the arm really puts checkers (needs the camera done)
     rig check    quick accuracy check; refit if it has drifted
     rig park     move the arm out of the way and stop
+    rig sheets   printable corner markers and ChArUco board
     rig play     play a match against the robot
+    rig record-dice, rig dice-skill   the learned dice skill (rig/skill_commands.py)
 """
 
 from __future__ import annotations
@@ -83,7 +85,14 @@ def add_rig_parser(sub) -> None:
     pl.add_argument("--llm", action="store_true", help="let Claude phrase the commentary")
     pl.add_argument("--out", default="runs/rig")
     pl.add_argument("--no-cnn", action="store_true", help="read dice with the template reader only")
+    pl.add_argument("--dice-policy", default=None,
+                    help="roll the dice with a trained policy (or 'scripted'), suction as the fallback")
+    pl.add_argument("--record", default=None, help="keep every game as a LeRobot dataset under this folder")
     pl.set_defaults(func=rig_play)
+
+    from .skill_commands import add_skill_parsers
+
+    add_skill_parsers(rsub, common)
 
 
 # ---------------------------------------------------------------------- camera
@@ -290,6 +299,24 @@ def rig_play(args: argparse.Namespace) -> int:
         from ..ui.postgame import PostGameReport
 
         PostGameReport(prior).attach(mgr)
+    roller = game_rec = None
+    if args.dice_policy:
+        from .skill_commands import make_gated_roller
+
+        roller = make_gated_roller(rig, args.dice_policy, locate=mgr.locate_dice)
+        rig.table.dice_roller = roller
+    if args.record:
+        from ..learning.recorder import GameRecorder, LeRobotRecorder
+
+        rig.table.start_stream()
+
+        def frames():
+            img = rig.table.latest()
+            return {"observation.images.overhead": None if img is None else img[:, :, ::-1]}  # BGR -> RGB
+
+        rec = LeRobotRecorder(root=Path(args.record) / time.strftime("%Y%m%d-%H%M%S"),
+                              repo_id="local/robotgammon-games", images={"overhead": (270, 480)})
+        game_rec = GameRecorder(rec, rig.ctl, frames).attach(mgr)
     voice = None
     if args.voice_model:
         from ..ui.speech import VoiceListener
@@ -311,6 +338,12 @@ def rig_play(args: argparse.Namespace) -> int:
             log.save(out, stem)
         mgr.save_run(out, stem)
         print(f"saved to {out}; `robotgammon report {out / stem}` for the numbers")
+        if game_rec is not None:
+            game_rec.close()
+        if roller is not None:
+            from ..learning.skill import summary_text
+
+            print(summary_text(args.dice_policy, roller))
         try:
             rig.ctl.park()
         except Exception:
