@@ -286,6 +286,10 @@ def rig_play(args: argparse.Namespace) -> int:
         except Exception as e:  # no package or no credentials: plain commentary it is
             print(f"commentary without Claude: {e}")
     Commentator(prior, llm=llm).attach(mgr)
+    if prior is not None:
+        from ..ui.postgame import PostGameReport
+
+        PostGameReport(prior).attach(mgr)
     voice = None
     if args.voice_model:
         from ..ui.speech import VoiceListener
@@ -305,7 +309,8 @@ def rig_play(args: argparse.Namespace) -> int:
         stem = time.strftime("%Y%m%d-%H%M%S")
         if log.games:
             log.save(out, stem)
-        mgr.save_telemetry(out / f"{stem}-turns.jsonl")
+        mgr.save_run(out, stem)
+        print(f"saved to {out}; `robotgammon report {out / stem}` for the numbers")
         try:
             rig.ctl.park()
         except Exception:

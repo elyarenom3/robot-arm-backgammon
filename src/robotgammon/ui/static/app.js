@@ -154,6 +154,25 @@ function drawPanel() {
   } else {
     ask.classList.add("hidden");
   }
+  drawReport();
+}
+
+// The post-game report: PR for the game and the most expensive slips.
+function drawReport() {
+  const card = document.getElementById("report");
+  const r = state.report;
+  if (!r) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  setText("report-pr", r.decisions ? `PR ${r.pr.toFixed(1)} over ${r.decisions} decisions` : "No real decisions that game");
+  const ol = document.getElementById("report-slips");
+  ol.innerHTML = "";
+  for (const b of r.blunders || []) {
+    const li = document.createElement("li");
+    li.textContent = `${b.dice[0]}-${b.dice[1]}: you played ${b.played}, ${b.best} was better `;
+    const s = document.createElement("span"); s.className = "loss"; s.textContent = `(-${b.loss.toFixed(3)})`;
+    li.appendChild(s);
+    ol.appendChild(li);
+  }
 }
 
 function addLog(kind, text) {
@@ -186,6 +205,7 @@ function apply(msg) {
     case "ask": state.ask = { text: msg.text, options: msg.options || [] }; addLog("ask", msg.text); break;
     case "say": case "help": case "comment": addLog(msg.event, msg.text); break;
     case "take": case "drop": case "game_over": state.ask = null; break;
+    case "report": state.report = { pr: msg.pr, decisions: msg.decisions, blunders: msg.blunders, game: msg.game }; break;
   }
   drawBoard();
   drawPanel();

@@ -210,3 +210,40 @@ def test_robot_asks_when_its_path_stays_blocked(rig):
     said = " ".join(t for _, t in mgr.io.transcript)
     assert "in my way" in said
     assert any(e[0] == "blocked, told to carry on" for e in ctl.log)
+
+
+def test_session_files_hold_the_metrics(rig, tmp_path):
+    """A simulated game leaves behind what the session report needs: per-checker pick
+    tries, placement errors and timings, every dice throw, and the interventions. The
+    report reads them back with the match record and scores the human's play."""
+    from robotgammon.eval.session_report import format_report, load_run, manipulation, system
+    from robotgammon.ui.postgame import PostGameReport
+
+    mgr, human, table, rig = make_sim_session(seed=4, perception="oracle", rig=rig)
+    reports = []
+    mgr.listeners.append(lambda ev, p: reports.append(p) if ev == "report" else None)
+    PostGameReport(HeuristicEngine(), speak=False).attach(mgr)
+    play_sim_match(mgr, human, table, length=1)
+    robot = [t for t in mgr.turns if t.color == "robot" and t.transfers]
+    assert robot and all(len(t.picks) == t.transfers == len(t.place_errors) == len(t.transfer_seconds)
+                         for t in robot)
+    assert all(t.game == 1 for t in mgr.turns)
+    assert all(p >= 1 for t in robot for p in t.picks)
+    rolls = sum(1 for t in mgr.turns if t.dice)
+    assert len([th for th in mgr.throws if not th["cocked"]]) >= rolls  # the opening is in there too
+    # one report after the game, for the simulated human (who plays the same engine)
+    assert len(reports) == 1 and reports[0]["decisions"] > 0 and reports[0]["pr"] == 0.0
+
+    mgr.log.save(tmp_path, "s")
+    mgr.save_run(tmp_path, "s")
+    rec = load_run(tmp_path)
+    assert rec.stem == "s" and len(rec.games) == 1
+    m = manipulation(rec.turns)
+    assert m["picks"] == m["transfers"] == sum(t.transfers for t in robot)
+    assert m["place_error_mm"]["n"] + m["place_not_found"] == m["transfers"]
+    sy = system(rec.turns, rec.session)
+    assert sy["games_started"] == sy["games_finished"] == 1
+    text = format_report(rec, HeuristicEngine(), "heuristic")
+    for heading in ("## Arm", "## Eyes", "## Help needed", "## Dice", "## Your play"):
+        assert heading in text
+    assert "Game 1: PR 0.0" in text

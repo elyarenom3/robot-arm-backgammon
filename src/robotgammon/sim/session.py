@@ -289,15 +289,20 @@ def run_sim_session(args) -> int:
                 print(f"side screen on {ui.url}")
             mgr.listeners.append(ui.publish)
         mgr.listeners.append(_printer)
+        from ..ui.postgame import PostGameReport
+
+        PostGameReport(mgr.prior_engine).attach(mgr)
         try:
             res = play_sim_match(mgr, human, table, length=args.length)
         except NeedHelp as e:
             print(f"match {i + 1}: stopped, the robot needed help it didn't get: {e}")
+            mgr.save_run(out, f"sim-{args.seed + i:03d}")
             continue
         total += 1
         print(f"match {i + 1}: {res.summary()}")
         stem = f"sim-{args.seed + i:03d}"
         mgr.log.save(out, stem)
+        mgr.save_run(out, stem)
         (out / f"{stem}.json").write_text(json.dumps({k: v for k, v in res.__dict__.items() if k != "transcript"},
                                                      indent=1, default=str))
     if ui is not None:

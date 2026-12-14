@@ -3,7 +3,8 @@
     robotgammon play [--engine gnubg] [--length 5]   play the engine in the terminal
     robotgammon duel A B [--games N]                 engine vs engine with paired dice
     robotgammon sim [--games N]                      full robot game in simulation
-    robotgammon rig ...                              run the real robot (see docs/rig.md)
+    robotgammon report RUN [--engine gnubg]          the numbers from a session (folder or stem)
+    robotgammon rig ...                              calibrate and play the real robot (see README.md)
 """
 
 from __future__ import annotations
@@ -50,6 +51,29 @@ def _cmd_sim(args: argparse.Namespace) -> int:
     return run_sim_session(args)
 
 
+def _cmd_report(args: argparse.Namespace) -> int:
+    from .eval.session_report import format_report, load_run
+
+    rec = load_run(args.run)
+    reference = None
+    if args.engine != "none" and rec.games:
+        from .engine import make_engine
+
+        try:
+            reference = make_engine(args.engine)
+        except Exception as e:
+            print(f"{args.engine} unavailable ({e}); scoring with the heuristic engine")
+            reference = make_engine("heuristic")
+            args.engine = "heuristic"
+    text = format_report(rec, reference, args.engine)
+    if args.out:
+        Path(args.out).write_text(text)
+        print(f"wrote {args.out}")
+    else:
+        print(text)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="robotgammon", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -84,6 +108,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--out", default="runs/sim")
     s.add_argument("--ui", action="store_true", help="serve the side screen while simulating")
     s.set_defaults(func=_cmd_sim)
+
+    r = sub.add_parser("report", help="arm, camera, dice and play numbers from a session")
+    r.add_argument("run", help="a run folder (its newest session) or a session stem")
+    r.add_argument("--engine", default="gnubg:2", help="engine that scores the human's play, or 'none'")
+    r.add_argument("--out", default=None, help="write the Markdown here instead of printing it")
+    r.set_defaults(func=_cmd_report)
 
     from .rig.commands import add_rig_parser
 

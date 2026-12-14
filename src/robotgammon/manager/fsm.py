@@ -97,6 +97,12 @@ class TurnStats:
     corrections: int = 0
     rerolls: int = 0
     notes: list[str] = field(default_factory=list)
+    game: int = 0  # which game of the session, from 1
+    # One entry per checker transfer on my turns:
+    picks: list[int] = field(default_factory=list)  # tries it took to pick it up (0: never did)
+    place_errors: list[float | None] = field(default_factory=list)  # mm off its target, seen with the arm parked
+    transfer_seconds: list[float] = field(default_factory=list)
+    helps: int = 0  # times a person had to step in during this turn
 
 
 class GameManager:
@@ -119,6 +125,13 @@ class GameManager:
         self.cube_where = "centre"
         self.turns: list[TurnStats] = []
         self.game: Game | None = None
+        self.games_started = 0
+        self.games_finished = 0
+        self.started = time.time()
+        # Every throw of the dice that settled (cocked ones too), and every time a
+        # person had to step in. Both go into the session record for the metrics.
+        self.throws: list[dict] = []
+        self.interventions: list[dict] = []
         self._last_img = None
         ctl = getattr(getattr(table, "manip", None), "ctl", None)
         if ctl is not None and hasattr(ctl, "on_blocked"):
@@ -170,6 +183,7 @@ class GameManager:
 
     def play_game(self, match: MatchState) -> Game:
         self.game = Game(match=match)
+        self.games_started += 1
         if self.log is not None:
             self.log.start_game(self.game)
         self.setup()
@@ -180,6 +194,7 @@ class GameManager:
             else:
                 self.human_turn()
         self.phase = Phase.GAME_OVER
+        self.games_finished += 1
         g = self.game
         who = "I" if g.winner is self.robot_color else "You"
         kind = {1: "", 2: " a gammon", 3: " a backgammon"}[int(g.result)]
@@ -217,13 +232,18 @@ class GameManager:
             r2 = self.per.dice(img)
             if r1.ok and r2.ok and r1.values == r2.values:
                 self.dice_xy = [d.xy for d in r2.dice]
+                self.throws.append({"by": roller, "dice": [int(v) for v in r2.values[:2]], "cocked": False})
                 return r2.values[0], r2.values[1]
             if r2.any_cocked:
                 self.dice_xy = [d.xy for d in r2.dice]
+                self.throws.append({"by": roller, "dice": None, "cocked": True})
                 raise _Cocked()
-        return self._ask_dice()
+        d = self._ask_dice()
+        self.throws.append({"by": roller, "dice": list(d), "cocked": False, "asked": True})
+        return d
 
     def _ask_dice(self) -> tuple[int, int]:
+        self._intervened("dice", "I can't read the dice.")
         ans = self.io.ask("I can't read the dice. What do they say?", [f"{a}{b}" for a in range(1, 7) for b in range(a, 7)])
         if ans is None:
             raise NeedHelp("dice unreadable")
@@ -283,7 +303,7 @@ class GameManager:
     # ------------------------------------------------------------------ robot's turn
     def robot_turn(self) -> None:
         g = self.game
-        stats = TurnStats("robot")
+        stats = TurnStats("robot", game=self.games_started)
         self.turns.append(stats)
         t0 = time.time()
         if g.dice is None:
@@ -328,9 +348,13 @@ class GameManager:
                 res_w, res_b = _after(before_w, before_b, self.robot_color, play)
                 self.ask_for_help(f"I fumbled that ({e}). Could you finish {text} for me and press done?",
                                   expected=(res_w, res_b))
+            finally:
+                done = getattr(executor, "results", None) or results or []
+                stats.picks = [r.attempts if r.target_xy is not None else 0 for r in done]
+                stats.transfer_seconds = [round(r.seconds, 3) for r in done]
             g.play(play)
             targets = {id(r.transfer): r.target_xy for r in results or [] if r.target_xy is not None}
-            stats.corrections += self.verify_robot_move(transfers, targets)
+            stats.corrections += self.verify_robot_move(transfers, targets, stats)
         finally:
             self.per.hands.expected = []
         self.dice_xy = []  # the dice haven't moved, but look again before the next roll
@@ -366,9 +390,10 @@ class GameManager:
 
         return adjust
 
-    def verify_robot_move(self, transfers, targets: dict | None = None) -> int:
+    def verify_robot_move(self, transfers, targets: dict | None = None, stats: TurnStats | None = None) -> int:
         """Look at the board with the arm out of the way; re-place anything that is off
-        its slot. Returns how many corrections I made."""
+        its slot. Returns how many corrections I made. The first look is also my
+        placement error for the metrics (None where I couldn't find the checker)."""
         self.table.park()
         targets = targets or {}
         corrections = 0
@@ -378,7 +403,10 @@ class GameManager:
             for t in transfers:
                 seen = self.per.locate(t.dst, t.color, view)
                 target = targets.get(id(t), self.geom.pose(t.dst).xy())
-                if seen is None or float(np.linalg.norm(seen - target)) > self.cfg.place_tol:
+                err = None if seen is None else float(np.linalg.norm(seen - target))
+                if _round == 0 and stats is not None:
+                    stats.place_errors.append(None if err is None else round(err, 2))
+                if err is None or err > self.cfg.place_tol:
                     bad.append((t, seen, target))
             if not bad:
                 break
@@ -422,7 +450,7 @@ class GameManager:
     # ------------------------------------------------------------------ human's turn
     def human_turn(self) -> None:
         g = self.game
-        stats = TurnStats("human")
+        stats = TurnStats("human", game=self.games_started)
         self.turns.append(stats)
         t0 = time.time()
         frames_before = 0
@@ -595,6 +623,7 @@ class GameManager:
         if not moves:
             return None
         opts = [format_play(c.play.submoves) for c in moves] + ["not yet"]
+        self._intervened("which_move", "Which move did you play?")
         ans = self.io.ask("Which move did you play?", opts)
         for c, o in zip(moves, opts):
             if ans == o:
@@ -609,6 +638,7 @@ class GameManager:
         prev = self.phase
         self.phase = Phase.WAIT_HELP
         text = "Something has been in my way for a while. Could you clear my path and press done?"
+        self._intervened("blocked", text)
         # Mid-move the board is half way between two positions, so no expected board.
         self.emit("help", text=text, expected=None)
         ans = self.io.ask(text, ["done"])
@@ -627,15 +657,42 @@ class GameManager:
         self.phase = Phase.WAIT_HELP
         if expected is None and self.game is not None:
             expected = self._sides()
+        self._intervened("help", text)
         self.emit("help", text=text, expected=None if expected is None else (list(expected[0]), list(expected[1])))
         ans = self.io.ask(text, ["done"])
         if ans != "done":
             raise NeedHelp(text)
         self.phase = prev
 
+    def _intervened(self, kind: str, text: str) -> None:
+        self.interventions.append({"t": round(time.time() - self.started, 2), "game": self.games_started,
+                                   "kind": kind, "text": text})
+        if self.turns:
+            self.turns[-1].helps += 1
+
     # ------------------------------------------------------------------ records
     def telemetry(self) -> list[dict]:
         return [t.__dict__ for t in self.turns]
+
+    def session_record(self) -> dict:
+        """What the turn telemetry doesn't hold: the dice, the interventions, and how
+        long the whole session ran. See eval/session_report.py."""
+        return {"started": self.started, "seconds": round(time.time() - self.started, 2),
+                "games_started": self.games_started,
+                "games_finished": self.games_finished,
+                "robot": self.robot_color.name.lower(), "throws": self.throws,
+                "interventions": self.interventions}
+
+    def save_run(self, directory, stem: str) -> tuple:
+        """`<stem>-turns.jsonl` and `<stem>-session.json` in `directory`."""
+        from pathlib import Path
+
+        d = Path(directory)
+        d.mkdir(parents=True, exist_ok=True)
+        turns, session = d / f"{stem}-turns.jsonl", d / f"{stem}-session.json"
+        self.save_telemetry(turns)
+        session.write_text(json.dumps(self.session_record(), indent=1))
+        return turns, session
 
     def save_telemetry(self, path) -> None:
         with open(path, "w") as f:

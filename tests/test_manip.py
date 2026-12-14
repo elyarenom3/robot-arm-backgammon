@@ -136,3 +136,34 @@ def test_dice_down_the_tower_and_cube(rig):
 
 def test_calibrated_rig_heights(rig):
     assert rig.model is not None and len(rig.run.z_commanded) >= 10
+
+
+def test_executor_keeps_the_transfer_it_failed(rig):
+    """A failed pick still shows up in the executor's results (for the pick success
+    rate), with how many tries it took."""
+    from robotgammon.manip.planner import Transfer
+    from robotgammon.manip.primitives import ManipulationError
+    from robotgammon.rig.geometry import Slot
+
+    class Butterfingers:
+        def __init__(self, m):
+            self.m = m
+            self.geom = m.geom
+
+        def pick(self, xy, z):
+            return False
+
+        def place(self, xy, z):
+            pass
+
+        def park(self):
+            pass
+
+    geom = rig.geom
+    rig.world.set_position(INITIAL_SIDE, INITIAL_SIDE)
+    t = Transfer(geom.robot_color, Slot(Place.POINT, 24, 1), Slot(Place.POINT, 23, 0), "move")
+    ex = Executor(Butterfingers(rig.manip), max_attempts=3)
+    with pytest.raises(ManipulationError):
+        ex.run([t])
+    assert len(ex.results) == 1 and not ex.results[0].ok and ex.results[0].attempts == 3
+    assert ex.results[0].target_xy is None

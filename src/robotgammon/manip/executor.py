@@ -13,6 +13,7 @@ asks the human to fix it by hand.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -65,6 +66,8 @@ class TransferResult:
     final_error: float = float("nan")
     target_xy: np.ndarray | None = None  # where I aimed to put it down
     notes: list[str] = field(default_factory=list)
+    ok: bool = False  # picked, placed and (if checked) within tolerance
+    seconds: float = 0.0
 
 
 class Executor:
@@ -75,6 +78,8 @@ class Executor:
         self.place_adjust = place_adjust
         self.place_tol = place_tol
         self.max_attempts = max_attempts
+        # Every transfer I started, the failed one included, for the session metrics.
+        self.results: list[TransferResult] = []
         self.verify_every = verify_every
 
     def _pick_from(self, slot: Slot, color) -> tuple[bool, int, np.ndarray | None]:
@@ -99,6 +104,15 @@ class Executor:
 
     def run_one(self, t: Transfer) -> TransferResult:
         res = TransferResult(t)
+        self.results.append(res)
+        t0 = time.monotonic()
+        try:
+            self._run_one(t, res)
+        finally:
+            res.seconds = time.monotonic() - t0
+        return res
+
+    def _run_one(self, t: Transfer, res: TransferResult) -> None:
         ok, attempts, picked_xy = self._pick_from(t.src, t.color)
         res.attempts = attempts
         if not ok:
@@ -110,7 +124,8 @@ class Executor:
         res.target_xy = target
         self.m.place(target, dst.z)
         if self.observe is None or not self.verify_every:
-            return res
+            res.ok = True
+            return
         for _ in range(self.max_attempts):
             seen = self.observe(t.dst, t.color)
             if seen is None:
@@ -119,7 +134,8 @@ class Executor:
             err = float(np.linalg.norm(np.asarray(seen) - target))
             res.final_error = err
             if err <= self.place_tol:
-                return res
+                res.ok = True
+                return
             # Nudge: pick it up where it is and put it down again.
             res.corrections += 1
             if self.m.pick(seen, dst.z) is False:

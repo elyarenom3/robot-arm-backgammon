@@ -68,6 +68,8 @@ class SideScreen:
                 self.state["dice"] = payload.get("dice", self.state.get("dice"))
                 if payload.get("by") == "robot" and payload.get("ranking"):
                     self.state["ranking"] = payload["ranking"]
+            if event == "report":
+                self.state["report"] = {k: payload.get(k) for k in ("pr", "decisions", "blunders", "game")}
             if event == "ask":
                 self.state["ask"] = {"text": payload.get("text"), "options": payload.get("options", [])}
             elif event in ("move", "take", "drop", "game_over"):
