@@ -143,23 +143,29 @@ suction as the safety net: [docs/dice-skill.md](docs/dice-skill.md).
 Everything below is measured, and all of it is in simulation, because the real arm
 hasn't played yet. The real numbers will replace these as they come in.
 
-**The eyes** (`scripts/bench_perception.py`: 300 rendered positions, six camera
-poses, checkers put down up to 2.5 mm crooked):
+**The eyes** (`scripts/bench_perception.py`: 3000 rendered positions, six camera
+poses, checkers put down up to 2.5 mm crooked, one frame each):
 
 | | |
 |---|---|
-| each point's checker count right | 97.6% |
-| whole board right, counting what it sees | 49.7% |
-| whole board right, asking "which legal move was that?" | 99.3% |
+| each point's checker count right | 97.5% |
+| whole board right, counting what it sees | 52.3% |
+| whole board right, asking "which legal move was that?" | 98.5% |
+| sure enough from one frame to accept the move, and right | 93.2% |
+| sure enough to accept, and wrong | 0 of 3000 |
 | dice read right (300 throws) | 96.0%, and 0 read wrong |
 | cocked dice caught | 94.0% |
 
-That middle pair is the whole argument for the Bayesian bit. Counting checkers gets
-nearly every point right, but a board has 26 places to get wrong, so the count is
-only exactly right half the time. Knowing which moves were legal gets it to 99.3%,
-and the two it missed it was unsure about (confidence 0.18 and 0.30), so it would
-have asked rather than guessed. The dice reader never misreads a flat die. When it's
-unsure it rerolls, which costs a few seconds, not a game.
+The second and third rows are the whole argument for the Bayesian bit. Counting
+checkers gets nearly every point right, but a board has 26 places to get wrong, so
+the count is only exactly right about half the time. Knowing which moves were legal
+gets it to 98.5%. What matters in a game is the next pair. Every time it got the
+board wrong it knew it wasn't sure (the most confident miss was 0.95, and it needs
+0.97), so in a game it would have looked again or asked, not played on. Nothing
+wrong got through in 3000 tries, which puts the rate at no more than about 1 in
+1000 (95% confidence). The dice reader
+never misreads a flat die. When it's unsure it rerolls, which costs a few seconds,
+not a game.
 
 **The brain** (`scripts/bench_engines.py`: 1000 money games each against gnubg
 0-ply, paired dice, no cube; PR is the average error per move times 500, scored by
