@@ -1,0 +1,123 @@
+<?xml version="1.0"?>
+<!--
+  A simple RoArm-M3 for RViz, built from the same link constants as
+  robotgammon.arm.kinematics (Waveshare's firmware values), so /joint_states from the
+  arm's own feedback puts the model where the firmware thinks the arm is.
+
+  roarm_base is the firmware frame: on the base axis at shoulder height, x forward,
+  z up. The game node publishes board -> roarm_base from configs/rig.yaml. With
+  every joint at zero the arm points straight up; all three pitch joints turn about
+  +y, as in ArmKinematics.fk.
+  The cylinders are only for looking at; the real links are chunkier.
+-->
+<robot name="roarm_m3">
+  <material name="body"><color rgba="0.85 0.85 0.88 1"/></material>
+  <material name="dark"><color rgba="0.2 0.2 0.22 1"/></material>
+  <material name="cup"><color rgba="0.9 0.5 0.1 1"/></material>
+
+  <link name="roarm_base">
+    <visual>
+      <!-- base and riser, down to the table (shoulder 176 mm above the board) -->
+      <origin xyz="0 0 -0.088"/>
+      <geometry><cylinder radius="0.055" length="0.176"/></geometry>
+      <material name="dark"/>
+    </visual>
+  </link>
+
+  <link name="turret">
+    <visual>
+      <geometry><box size="0.06 0.07 0.05"/></geometry>
+      <material name="body"/>
+    </visual>
+  </link>
+
+  <link name="upper_arm">
+    <visual>
+      <!-- shoulder to elbow: (30.00, 0, 236.82) mm -->
+      <origin xyz="0.015 0 0.11841" rpy="0 0.12603 0"/>
+      <geometry><cylinder radius="0.018" length="0.23871"/></geometry>
+      <material name="body"/>
+    </visual>
+  </link>
+
+  <link name="forearm">
+    <visual>
+      <!-- elbow to wrist: (0, 0, 144.49) mm -->
+      <origin xyz="0 0 0.072245"/>
+      <geometry><cylinder radius="0.015" length="0.14449"/></geometry>
+      <material name="body"/>
+    </visual>
+  </link>
+
+  <link name="wrist"/>
+
+  <link name="tool">
+    <visual>
+      <!-- wrist axis to the firmware's tool tip: (13.69, 0, 171.67) mm -->
+      <origin xyz="0.006845 0 0.085835" rpy="0 0.07958 0"/>
+      <geometry><cylinder radius="0.012" length="0.17222"/></geometry>
+      <material name="body"/>
+    </visual>
+  </link>
+
+  <link name="tool_tip">
+    <visual>
+      <geometry><cylinder radius="0.0075" length="0.012"/></geometry>
+      <material name="cup"/>
+    </visual>
+  </link>
+
+  <link name="jaw"/>
+
+  <joint name="base_joint" type="revolute">
+    <parent link="roarm_base"/>
+    <child link="turret"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.1416" upper="3.1416" effort="10" velocity="3"/>
+  </joint>
+
+  <joint name="shoulder_joint" type="revolute">
+    <parent link="turret"/>
+    <child link="upper_arm"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="1.5708" effort="10" velocity="3"/>
+  </joint>
+
+  <joint name="elbow_joint" type="revolute">
+    <parent link="upper_arm"/>
+    <child link="forearm"/>
+    <origin xyz="0.03 0 0.23682"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0" upper="3.1416" effort="10" velocity="3"/>
+  </joint>
+
+  <joint name="wrist_joint" type="revolute">
+    <parent link="forearm"/>
+    <child link="wrist"/>
+    <origin xyz="0 0 0.14449"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="1.5708" effort="10" velocity="3"/>
+  </joint>
+
+  <joint name="roll_joint" type="revolute">
+    <parent link="wrist"/>
+    <child link="tool"/>
+    <!-- about the tool's own axis -->
+    <axis xyz="0.07949 0 0.99684"/>
+    <limit lower="-3.1416" upper="3.1416" effort="10" velocity="3"/>
+  </joint>
+
+  <joint name="tool_tip_joint" type="fixed">
+    <parent link="tool"/>
+    <child link="tool_tip"/>
+    <origin xyz="0.01369 0 0.17167"/>
+  </joint>
+
+  <joint name="gripper_joint" type="revolute">
+    <parent link="tool"/>
+    <child link="jaw"/>
+    <origin xyz="0.01369 0 0.17167"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="1.08" upper="3.14" effort="5" velocity="3"/>
+  </joint>
+</robot>

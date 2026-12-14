@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>robotgammon_ros</name>
+  <version>0.1.0</version>
+  <description>ROS 2 nodes for the backgammon robot: arm driver, simulator, game manager, side screen, voice.</description>
+  <maintainer email="elyarenom3@users.noreply.github.com">elyarenom3</maintainer>
+  <license>TBD</license>
+
+  <depend>rclpy</depend>
+  <depend>robotgammon_interfaces</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>visualization_msgs</depend>
+  <depend>tf2_ros_py</depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <!-- The robotgammon Python package itself comes from pip (see ros2/README.md). -->
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

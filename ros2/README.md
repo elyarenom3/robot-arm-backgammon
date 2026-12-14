@@ -1,0 +1,126 @@
+# The robot on ROS 2
+
+Everything in `src/robotgammon` is plain Python and knows nothing about ROS: the
+simulator, the tests and `robotgammon rig play` all run without it. This folder wraps
+that code in ROS 2 (Jazzy) nodes, for when you want the robot to be part of a bigger
+graph. That means RViz, rosbag, a camera driver someone else maintains, the side
+screen on another machine, or swapping my motion code for something else later.
+
+The rule I stuck to: **no ROS imports outside `ros2/`**. The nodes are thin. The
+`game` node runs the very same `GameManager`, perception, calibration and
+manipulation code as the CLI. It just reaches the arm, the suction cup and the camera
+through small adapters (`robotgammon_ros/adapters.py`) that implement the same
+interfaces the CLI's drivers implement.
+
+## The graph
+
+```
+              /roarm/cmd (ToolPose)                       /camera/image_raw
+  ┌────────────┐  ◄──────────────────  ┌──────────────┐  ◄───────────────────  ┌──────────────────┐
+  │roarm_driver│  ──────────────────►  │     game     │  ◄─────────────────── │ v4l2_camera (or  │
+  │ or sim_rig │  /roarm/feedback      │ GameManager, │  /camera/camera_info  │ sim_rig)         │
+  └────────────┘  /joint_states        │ perception,  │                       └──────────────────┘
+     ▲  /vacuum/set, /vacuum/pressure  │ calibration  │
+     └──────────────────────────────── │              │ ──► /robotgammon/events  (GameEvent)
+                                       │              │ ──► /robotgammon/board   (BoardState, latched)
+                                       │              │ ──► /robotgammon/dice    (DiceReading)
+                                       │              │ ──► /robotgammon/markers (MarkerArray)
+                                       │              │ ──► /tf_static  board→roarm_base, board→camera_optical
+                                       └──────────────┘ ◄── /robotgammon/human   (HumanCommand)
+                                                                 ▲
+                                    side_screen, voice ──────────┘  (and they listen to /events)
+```
+
+| Node | What it is |
+|---|---|
+| `roarm_driver` | The RoArm-M3 over USB serial or Wi-Fi, plus the vacuum. Tool-pose commands in; feedback, `/joint_states` and vacuum pressure out; hold/torque/home services. No planning, no backgammon. |
+| `sim_rig` | Stands in for `roarm_driver` *and* the camera: the simulated arm (with its sag and friction), the physical world, rendered camera frames, and a simulated human who follows the game over the topics, rolls, moves and answers questions. |
+| `game` | The brain. Locates the board from the corner markers, loads the arm calibration, plays the match, and publishes everything it decides. |
+| `side_screen` | The web page next to the board, as its own node (so it can run on a tablet's host, a laptop, wherever). |
+| `voice` | Text to speech for what the robot says, and (with a vosk model) the handful of words it listens for. |
+| `monitor` | Prints the game in a terminal; the end-to-end test uses it to know when a game has finished. |
+
+Units follow ROS (metres, radians) on every topic. The adapters convert to the
+millimetres the core uses. The arm's commands are in its own firmware frame
+(`roarm_base`: on the base axis at shoulder height, x forward), because that is what
+the firmware takes. Everything about where the board is lives in the `game` node.
+
+The safety interlock stays where it was. The `game` node watches the overhead camera
+for hands and holds the arm mid-move when one gets near the path. Pressing Pause on
+the side screen (or saying "pause") reaches it as a `HumanCommand` and stops the arm
+at the next setpoint.
+
+## Try it without a robot
+
+The `sim_rig` node makes the whole graph runnable in a container. I build and test
+it in the official `ros:jazzy` image:
+
+```bash
+docker build -f ros2/Dockerfile -t robotgammon-ros .
+docker run --rm -it -p 8765:8765 robotgammon-ros ros2 launch robotgammon_ros sim.launch.py
+```
+
+Then open <http://localhost:8765> and watch the robot play the simulated human, or in
+a second shell:
+
+```bash
+docker exec -it <container> bash -c "source /ws/install/setup.bash && ros2 run robotgammon_ros monitor"
+docker exec -it <container> bash -c "source /ws/install/setup.bash && ros2 topic echo /robotgammon/board"
+```
+
+`length:=3` plays a 3-point match, `rviz:=true` opens RViz (you need a display for
+that, so it's more useful on a native install than in Docker).
+
+## On the real robot
+
+On Ubuntu 24.04 with ROS 2 Jazzy:
+
+```bash
+pip install --break-system-packages -e '.[vision,arm,engine]'   # the robotgammon package itself
+sudo apt install ros-jazzy-v4l2-camera ros-jazzy-robot-state-publisher
+cd ros2 && colcon build && source install/setup.bash
+```
+
+Calibrate with the plain CLI first, since that's the same code either way:
+
+```bash
+robotgammon rig camera --capture 20
+robotgammon rig arm --arm serial:/dev/ttyUSB0
+ros2 run robotgammon_ros camera_info_from_intrinsics      # camera calibration for the camera driver
+```
+
+then
+
+```bash
+ros2 launch robotgammon_ros rig.launch.py arm:=serial:/dev/ttyUSB0 \
+    camera_info_url:=file://$PWD/calibration_data/camera_info.yaml
+```
+
+The camera driver in `rig.launch.py` is `v4l2_camera`. Anything that publishes
+`/camera/image_raw` and `/camera/camera_info` will do (`camera:=false` leaves it out
+so you can start your own).
+
+## What's tested, and what isn't
+
+- `robotgammon_ros/test` runs with plain pytest, no ROS needed (also in the container).
+  It covers the unit conversions, the camera and mount transforms, image and
+  camera_info round trips, and that the URDF's forward kinematics agree with the
+  firmware's to within a micron.
+- The whole graph has been run end to end in the container on the simulator, robot
+  against simulated human, over the topics above. The last full game: 44 turns, 42
+  checkers moved by the arm, 23 minutes (the simulated arm runs at the real arm's 30 Hz
+  over the topics, so that's about real time), every one of the human's 22 moves read
+  right first time, no checker needing a second go, and nobody asked for help. The run
+  before it got stuck once: the arm stopped for "something in the way" that was the arm
+  itself, because the camera sees it a little behind where it was told to be. It now
+  masks out its recent path rather than just its last command, and if something does
+  stay in its way it asks instead of giving up. `robotgammon report runs/ros-sim`
+  prints the full numbers for a run.
+- **Not tested on hardware yet**: `roarm_driver` against a real arm, `v4l2_camera`
+  with the real camera, and the voice node with a real microphone. The code under
+  them (serial protocol, camera calibration, speech) is the same code the CLI uses,
+  but the ROS wiring for those three hasn't touched a real device.
+- The container has no `gnubg` Python module (pip has nothing for that platform), so
+  the robot falls back to the heuristic engine there and says so in the log.
+- The URDF is cylinders on the right joints, good for RViz, not for collision checking.
+  If I ever want MoveIt to plan the arm's paths, that is where to start.
