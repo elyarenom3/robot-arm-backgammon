@@ -233,7 +233,11 @@ class Renderer:
                 top_drawer(img, pts[idx])
 
     def _draw_die(self, img, d: dict, size: float, rng):
-        tilt = math.radians(rng.uniform(18, 28)) if d["cocked"] else 0.0
+        tilt = 0.0
+        if d["cocked"]:
+            # The simulator gives each cocked die its own tilt; scenes built by hand
+            # (training data) just say "cocked" and get a random one.
+            tilt = d.get("tilt") or math.radians(rng.uniform(18, 28))
 
         def pips(img, q):
             # q: 4 corners of the top face in 3D, in order around the face

@@ -24,6 +24,13 @@ from .motion import MotionLimits, segment, trapezoid_profile
 FW_KIN = ArmKinematics(FIRMWARE_TOOL)  # what the firmware itself solves with
 
 
+def _segment_distance_to_origin(a: np.ndarray, b: np.ndarray) -> float:
+    d = b - a
+    L2 = float(d @ d)
+    t = 0.0 if L2 < 1e-9 else min(1.0, max(0.0, -float(a @ d) / L2))
+    return float(np.linalg.norm(a + t * d))
+
+
 class Unreachable(RuntimeError):
     pass
 
@@ -72,6 +79,7 @@ class ArmController:
     limits: MotionLimits = field(default_factory=MotionLimits)
     approach_style: ApproachStyle = field(default_factory=ApproachStyle)
     z_safe: float = 60.0
+    min_transit_radius: float = 110.0  # keep the tip this far from the base axis in transit
     preferred_pitch: float = math.pi / 2
     min_pitch: float = math.radians(30)
     max_pitch: float = math.radians(110)
@@ -276,17 +284,44 @@ class ArmController:
         if not descend:
             pitch = self.pitch_for(target) if final_pitch is None else final_pitch
             above = np.array([target[0], target[1], max(self.z_safe, target[2])])
-            self.line(above, pitch=self._transit_pitch(above, pitch), adapt=True)
+            self.transit(above, self._transit_pitch(above, pitch))
             return pitch
         pitch = self.approach_pitch(target) if final_pitch is None else final_pitch
         q_pre, q_h = self.approach_joints(target, pitch)
         pre, pre_pitch = self._board_of_joints(q_pre)
         above = np.array([pre[0], pre[1], max(self.z_safe, pre[2])])
-        self.line(above, pitch=self._transit_pitch(above, pre_pitch), adapt=True)
+        self.transit(above, self._transit_pitch(above, pre_pitch))
         self.line(pre, pitch=pre_pitch, adapt=True)
         self.joint_leg(q_pre, q_h)
         self.line(target, pitch=pitch, speed=self.limits.v_descend)
         return pitch
+
+    def transit(self, goal, pitch: float) -> None:
+        """Travel at safe height to goal. A straight line is fine unless it passes over
+        the base itself (dice tower on one side, far corner of the board on the other):
+        the arm can't fold its tip over its own axis, so then I swing round the base,
+        interpolating angle and radius, and keep at least `min_transit_radius` out."""
+        if self.current is None:
+            self.sync()
+        goal = np.asarray(goal, float)
+        a0 = self.mount.board_to_arm(self.current[:3])
+        a1 = self.mount.board_to_arm(goal)
+        if _segment_distance_to_origin(a0[:2], a1[:2]) >= self.min_transit_radius:
+            self.line(goal, pitch=pitch, adapt=True)
+            return
+        th0, th1 = math.atan2(a0[1], a0[0]), math.atan2(a1[1], a1[0])
+        r0, r1 = math.hypot(a0[0], a0[1]), math.hypot(a1[0], a1[1])
+        # Interpolating the raw atan2 angles never crosses the +-pi cut behind the base,
+        # so the swing goes round the front or the side, over the table.
+        n = max(2, math.ceil(abs(th1 - th0) / math.radians(12)))
+        for i in range(1, n):
+            f = i / n
+            th = th0 + f * (th1 - th0)
+            r = max(r0 + f * (r1 - r0), self.min_transit_radius)
+            z = a0[2] + f * (a1[2] - a0[2])
+            wp = self.mount.arm_to_board(np.array([r * math.cos(th), r * math.sin(th), z]))
+            self.line(wp, pitch=self._transit_pitch(wp, pitch), adapt=True)
+        self.line(goal, pitch=pitch, adapt=True)
 
     def _transit_pitch(self, p, wanted: float) -> float:
         a = self._arm_point(np.asarray(p, float))

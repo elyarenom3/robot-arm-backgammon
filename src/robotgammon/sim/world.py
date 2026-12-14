@@ -26,7 +26,7 @@ from ..rig.frames import MountTransform
 from ..rig.geometry import BoardGeometry, Place, Slot
 
 
-@dataclass
+@dataclass(eq=False)  # physical objects: two checkers are never 'equal'
 class Checker:
     color: Color
     pos: np.ndarray  # x, y, z of the bottom face centre
@@ -39,16 +39,27 @@ class Checker:
         return float(self.pos[2]) + self.thickness
 
 
-@dataclass
+@dataclass(eq=False)  # physical objects: two checkers are never 'equal'
 class Die:
     value: int
     pos: np.ndarray  # x, y, z of the bottom face centre
     yaw: float = 0.0
     cocked: bool = False
     uid: int = 0
+    tilt: float = 0.0  # radians, when cocked against a wall or another die
+
+    def top(self, size: float) -> tuple[np.ndarray, float]:
+        """Centre (xy) and height of the face that points up. A cocked die's top face
+        is tipped and shifted sideways from where its base sits, so that is where the
+        camera sees it and where the cup has to go."""
+        tilt = self.tilt if self.cocked else 0.0
+        st, ct = math.sin(tilt), math.cos(tilt)
+        cy, sy = math.cos(self.yaw), math.sin(self.yaw)
+        xy = self.pos[:2] + np.array([sy * st * size, -cy * st * size])
+        return xy, float(self.pos[2] + ct * size + st * size / 2)
 
 
-@dataclass
+@dataclass(eq=False)  # physical objects: two checkers are never 'equal'
 class CubeObj:
     value: int = 1  # face showing (2..64, 1 shown as 64 face)
     pos: np.ndarray = field(default_factory=lambda: np.zeros(3))
@@ -81,7 +92,8 @@ class WorldVacuum(SimVacuum):
 
 class SimWorld:
     def __init__(self, geom: BoardGeometry, arm: SimArm, mount: MountTransform | None = None, seed: int = 0,
-                 slip: float = 0.3, p_cocked: float = 0.02, human_sloppiness: float = 2.5):
+                 slip: float = 0.3, p_cocked: float = 0.02, human_sloppiness: float = 2.5,
+                 p_grip_cocked: float = 0.7):
         self.geom = geom
         self.arm = arm
         cfg = geom.cfg
@@ -89,6 +101,9 @@ class SimWorld:
         self.rng = np.random.default_rng(seed)
         self.slip = slip
         self.p_cocked = p_cocked
+        # A bellows cup copes with a tilted top face only some of the time.
+        self.p_grip_cocked = p_grip_cocked
+        self.slide_off = 0.75  # in diameters, see _release
         self.human_sloppiness = human_sloppiness
         self.cd = geom.cd
         self.ct = geom.ct
@@ -124,9 +139,11 @@ class SimWorld:
                     slot = heights.put(loc, color)
                     self._drop_new(color, slot, sloppiness)
 
-    def _nudge(self, xy: np.ndarray, exclude=None) -> np.ndarray:
+    def _nudge(self, xy: np.ndarray, exclude=None, lo: float = 0.45) -> np.ndarray:
         """What a hand does: a checker put down overlapping a neighbour's edge gets
-        pushed flush against it rather than left leaning on it."""
+        pushed flush against it rather than left leaning on it. With a higher `lo` it is
+        what gravity does to a dropped checker that only clips a neighbour's rounded rim:
+        it slides off."""
         xy = np.asarray(xy, float).copy()
         for _ in range(4):
             moved = False
@@ -135,7 +152,7 @@ class SimWorld:
                     continue
                 v = xy - c.pos[:2]
                 d = float(np.linalg.norm(v))
-                if 0.45 * self.cd < d < 0.98 * self.cd:
+                if lo * self.cd < d < 0.98 * self.cd:
                     xy = c.pos[:2] + v / d * 0.98 * self.cd
                     moved = True
             if not moved:
@@ -196,9 +213,10 @@ class SimWorld:
             if d <= self.cd / 2 - self.cup_r and c.top - self.compliance <= tip[2] <= c.top + 0.5 and not c.tilted:
                 candidates.append((c.top, c))
         for die in self.dice:
-            d = float(np.linalg.norm(die.pos[:2] - tip[:2]))
-            top = die.pos[2] + self.die_size
-            if d <= self.die_size / 2 - self.cup_r + 0.5 and top - self.compliance <= tip[2] <= top + 0.5 and not die.cocked:
+            top_xy, top = die.top(self.die_size)
+            d = float(np.linalg.norm(top_xy - tip[:2]))
+            if d <= self.die_size / 2 - self.cup_r + 0.5 and top - self.compliance <= tip[2] <= top + 0.5 and (
+                    not die.cocked or self.rng.random() < self.p_grip_cocked):
                 candidates.append((top, die))
         d = float(np.linalg.norm(self.cube.pos[:2] - tip[:2]))
         top = self.cube.pos[2] + self.cube_size
@@ -237,13 +255,18 @@ class SimWorld:
                 obj.pos = np.array([*self._tray_spot(), 0.0])
                 obj.yaw = float(self.rng.uniform(0, math.pi / 2))
                 obj.cocked = bool(self.rng.random() < self.p_cocked)
+                obj.tilt = math.radians(self.rng.uniform(18, 28)) if obj.cocked else 0.0
                 self.events.append(f"tumble {obj.value}{' cocked' if obj.cocked else ''}")
                 return
             obj.pos = np.array([xy[0], xy[1], 0.0])
+            obj.cocked, obj.tilt = False, 0.0
             return
         if isinstance(obj, CubeObj):
             obj.pos = np.array([xy[0], xy[1], 0.0])
             return
+        # Its rim is rounded: overlapping a neighbour by less than a quarter of a diameter
+        # it slides off and ends up flush; more than that and it lands on top, tilted.
+        xy = self._nudge(xy, exclude=obj, lo=self.slide_off)
         z, tilted = self._support(xy, exclude=obj)
         if tip[2] - self.ct - z > 8.0:
             # Dropped from high up: it bounces somewhere nearby.
@@ -261,7 +284,7 @@ class SimWorld:
         if c is None:
             raise ValueError(f"no {color.name} checker at {src}")
         pose = self.geom.pose(dst)
-        self.checkers.remove(c)
+        self.checkers = [o for o in self.checkers if o is not c]
         xy = self._nudge(pose.xy() + self.rng.normal(0, self.human_sloppiness, 2))
         c.pos = np.array([xy[0], xy[1], 0.0])
         c.pos[2], c.tilted = self._support(xy, exclude=c)
@@ -274,6 +297,7 @@ class SimWorld:
             d.pos = np.array([*self._tray_spot(), 0.0])
             d.yaw = float(self.rng.uniform(0, math.pi / 2))
             d.cocked = bool(self.rng.random() < self.p_cocked)
+            d.tilt = math.radians(self.rng.uniform(18, 28)) if d.cocked else 0.0
         return [d.value for d in self.dice]
 
     # ------------------------------------------------------------------ queries
@@ -338,7 +362,8 @@ class SimWorld:
             pos = d.pos.copy()
             if d is self.held:
                 pos = np.array([held_xy[0], held_xy[1], tip[2] - self.die_size])
-            out["dice"].append({"value": d.value, "pos": pos, "yaw": d.yaw, "cocked": d.cocked, "uid": d.uid})
+            out["dice"].append({"value": d.value, "pos": pos, "yaw": d.yaw, "cocked": d.cocked, "uid": d.uid,
+                                "tilt": d.tilt})
         out["cube"] = {"value": self.cube.value, "pos": self.cube.pos.copy(), "yaw": self.cube.yaw}
         return out
 
