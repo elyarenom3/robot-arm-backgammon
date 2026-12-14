@@ -12,6 +12,9 @@ of several camera poses with random lighting. Then:
                        checkers (what I do at setup, with no history)
   exact after rules    the most likely legal result of the move just played (what I do
                        during a game). This is the number that matters.
+  accepted right/wrong the same, but only where one frame is sure enough for the game
+                       to accept it without looking again or asking (confidence 0.97).
+                       In a game a wrong move gets through only as "accepted wrong".
 
 The dice get the same treatment: two dice rolled into the tray, sometimes one of them
 cocked against the wall, read by the small CNN the rig uses (or the classical reader).
@@ -31,19 +34,22 @@ import numpy as np
 from robotgammon.core.moves import legal_plays
 from robotgammon.core.position import Color
 from robotgammon.core.sampling import random_positions
+from robotgammon.manager.fsm import ManagerConfig
 from robotgammon.perception.board_state import visible_counts
 from robotgammon.perception.pipeline import Perception
 from robotgammon.perception.render import Renderer, RenderStyle, default_camera
 from robotgammon.sim.rig import build_sim_rig
 
 
-def board_scenes(rig, n: int, seed: int, sloppiness: float, cams: int, use_cnn: bool) -> dict:
+def board_scenes(rig, n: int, seed: int, sloppiness: float, cams: int, use_cnn: bool,
+                 accept: float = ManagerConfig().accept_confidence) -> dict:
     w, geom = rig.world, rig.geom
     rng = np.random.default_rng(seed)
     pyrng = random.Random(seed)
     setups = {}
     points_right = points_total = 0
     raw = resync = rules = 0
+    sure_right = sure_wrong = 0  # what one frame would let the game accept on its own
     scenes = 0
     misses = []
     for pos in random_positions(n, seed=seed + 7):
@@ -78,13 +84,18 @@ def board_scenes(rig, n: int, seed: int, sloppiness: float, cams: int, use_cnn: 
         est = per.estimator.after_roll(before[0], before[1], mover, dice, obs)
         hit = (est.best.white, est.best.black) == (tuple(after[0]), tuple(after[1]))
         rules += hit
+        if est.confidence >= accept:
+            sure_right += hit
+            sure_wrong += not hit
         if not hit:
             misses.append({"camera": k, "dice": list(dice), "mover": mover.name.lower(),
                            "confidence": round(est.confidence, 4)})
         scenes += 1
     return {"scenes": scenes, "per_point_accuracy": points_right / max(1, points_total),
             "raw_exact": raw / max(1, scenes), "exact_after_15_15": resync / max(1, scenes),
-            "exact_after_rules": rules / max(1, scenes), "misses_after_rules": misses}
+            "exact_after_rules": rules / max(1, scenes), "misses_after_rules": misses,
+            "accept_confidence": accept, "accepted_right": sure_right / max(1, scenes),
+            "accepted_wrong": sure_wrong / max(1, scenes)}
 
 
 def dice_scenes(rig, n: int, seed: int, cams: int, use_cnn: bool, p_cocked: float) -> dict:
@@ -149,6 +160,14 @@ def main() -> None:
     print(f"| exact board, raw detections | {100 * board['raw_exact']:.1f}% |")
     print(f"| exact board, 15+15 filter | {100 * board['exact_after_15_15']:.1f}% |")
     print(f"| exact board, legal-move filter | {100 * board['exact_after_rules']:.1f}% |")
+    print(f"| one frame sure enough to accept (>= {board['accept_confidence']}), and right | "
+          f"{100 * board['accepted_right']:.1f}% |")
+    wrong = round(board["accepted_wrong"] * board["scenes"])
+    print(f"| one frame sure enough to accept, and wrong | {wrong} of {board['scenes']} "
+          f"({100 * board['accepted_wrong']:.2f}%) |")
+    if not dice["throws"]:
+        _save(args.out, args, board, dice)
+        return
     print()
     print(f"Dice ({'CNN' if cnn else 'classical reader'}), {dice['throws']} throws, {dice['cocked']} with a cocked die")
     print("| | |\n|---|---|")
@@ -157,8 +176,12 @@ def main() -> None:
     print(f"| flat dice not readable (look again) | {100 * dice['unreadable']:.1f}% |")
     print(f"| flat dice called cocked (needless reroll) | {100 * dice['flat_called_cocked']:.1f}% |")
     print(f"| cocked dice caught | {100 * dice['cocked_caught']:.1f}% |")
-    if args.out:
-        out = Path(args.out)
+    _save(args.out, args, board, dice)
+
+
+def _save(path, args, board: dict, dice: dict) -> None:
+    if path:
+        out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps({"args": vars(args), "board": board, "dice": dice}, indent=1))
         print(f"\nwrote {out}")
