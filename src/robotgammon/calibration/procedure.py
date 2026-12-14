@@ -40,6 +40,12 @@ def calibration_grid(geom: BoardGeometry, spacing: float = 60.0, z: float = 5.0,
         for i in (0, 1):
             c = geom.cradle(i)
             pts.append([c.x, c.y, z])
+        # Dice get picked anywhere in the tray, and a die face leaves only a couple of
+        # millimetres of slack around a 15 mm cup, so the tray gets its own little grid.
+        x0, y0, x1, y1 = geom.dice_tray()
+        for x in np.linspace(x0 + 15, x1 - 15, 3):
+            for y in np.linspace(y0 + 15, y1 - 15, 3):
+                pts.append([x, y, z])
     return np.array(pts, float)
 
 

@@ -27,7 +27,7 @@ tool:
   # gripper tip is (radial 13.69, down 171.67).
   radial: 13.69
   down: 186.0
-  cup_diameter: 20.0
+  cup_diameter: 15.0       # bellows cup; seals on a checker and on a 19 mm die face
   compliance: 12.0         # spring-loaded plunger travel
   preferred_pitch_deg: 90.0
   min_pitch_deg: 30.0      # tilt the tool down to this for the far row (90 = straight down)
@@ -59,7 +59,7 @@ fixtures:
     robot: [242.0, 40.0]
     human: [242.0, 340.0]
   cube_size: 25.0
-  die_size: 16.0
+  die_size: 19.0           # casino dice: pips are filled flush, so suction works on them
 
 fiducials:
   dictionary: DICT_4X4_50

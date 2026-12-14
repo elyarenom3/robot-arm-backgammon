@@ -156,6 +156,16 @@ class BoardGeometry:
         ys = [oy - np.sign(py) * abs(py) / 2, oy + (rows - 1) * py + np.sign(py) * abs(py) / 2]
         return (min(xs), min(ys), max(xs), max(ys))
 
+    def human_off_slot(self, k: int) -> Pose:
+        """Where the human's borne-off checkers go (they do it by hand; I only need this
+        for the simulator and for reading the region)."""
+        x0, y0, x1, y1 = self.fixtures["human_bearoff_region"]
+        cols = max(1, int((x1 - x0) // self.cd))
+        col, row = k % cols, k // cols
+        rows = max(1, int((y1 - y0) // self.cd))
+        layer, row = row // rows, row % rows
+        return Pose(x0 + (col + 0.5) * self.cd, y1 - (row + 0.5) * self.cd, (layer + 1) * self.ct)
+
     def cradle(self, i: int) -> Pose:
         x, y = self.fixtures["dice_cradle"][i]
         return Pose(x, y, float(self.fixtures["die_size"]))
@@ -178,6 +188,8 @@ class BoardGeometry:
         if slot.place is Place.BAR:
             return self.bar_slot(slot.color, slot.k)
         if slot.place is Place.OFF:
+            if slot.color is not None and slot.color is not self.robot_color:
+                return self.human_off_slot(slot.k)
             return self.off_slot(slot.k)
         if slot.place is Place.CRADLE:
             return self.cradle(slot.index)

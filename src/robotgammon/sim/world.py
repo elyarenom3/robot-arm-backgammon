@@ -1,0 +1,347 @@
+"""A simulated table: checkers, dice and the cube as physical objects.
+
+It is deliberately simple physics, just enough to make the robot's software face the
+problems the real table will give it:
+  * suction only works if the cup is centred well enough on a flat top and actually
+    touching it (the plunger gives `compliance` mm of slack);
+  * a released checker slips a little, lands on whatever is under it, and tilts if it
+    ends up half on top of another one;
+  * dice dropped in the tower come out somewhere random in the tray, now and then
+    cocked against the wall;
+  * the human puts checkers down sloppily and sometimes leaves one between points.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ..arm.sim import SimArm
+from ..arm.vacuum import SimVacuum
+from ..core.position import Color
+from ..rig.frames import MountTransform
+from ..rig.geometry import BoardGeometry, Place, Slot
+
+
+@dataclass
+class Checker:
+    color: Color
+    pos: np.ndarray  # x, y, z of the bottom face centre
+    tilted: bool = False
+    uid: int = 0
+    thickness: float = 11.0
+
+    @property
+    def top(self) -> float:
+        return float(self.pos[2]) + self.thickness
+
+
+@dataclass
+class Die:
+    value: int
+    pos: np.ndarray  # x, y, z of the bottom face centre
+    yaw: float = 0.0
+    cocked: bool = False
+    uid: int = 0
+
+
+@dataclass
+class CubeObj:
+    value: int = 1  # face showing (2..64, 1 shown as 64 face)
+    pos: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    yaw: float = 0.0
+
+
+class WorldVacuum(SimVacuum):
+    def __init__(self, world: SimWorld):
+        super().__init__()
+        self.world = world
+
+    def grip(self) -> None:
+        super().grip()
+        self.sealed = self.world._try_grip()
+
+    def release(self) -> None:
+        self.world._release()
+        super().release()
+
+    def holding(self) -> bool | None:
+        # The pump keeps pulling while the arm moves, so contact made after switching
+        # it on still seals (that is how probing works).
+        if self.on and not self.sealed:
+            self.sealed = self.world._try_grip()
+        return self.on and self.sealed
+
+    def wait_for_seal(self, timeout: float = 0.6, poll: float = 0.03) -> bool | None:
+        return self.holding()
+
+
+class SimWorld:
+    def __init__(self, geom: BoardGeometry, arm: SimArm, mount: MountTransform | None = None, seed: int = 0,
+                 slip: float = 0.3, p_cocked: float = 0.02, human_sloppiness: float = 2.5):
+        self.geom = geom
+        self.arm = arm
+        cfg = geom.cfg
+        self.mount = mount or MountTransform.from_config(cfg)
+        self.rng = np.random.default_rng(seed)
+        self.slip = slip
+        self.p_cocked = p_cocked
+        self.human_sloppiness = human_sloppiness
+        self.cd = geom.cd
+        self.ct = geom.ct
+        self.cup_r = float(cfg.get("tool.cup_diameter", 15.0)) / 2
+        self.compliance = float(cfg.get("tool.compliance", 12.0))
+        self.die_size = float(cfg.get("fixtures.die_size", 19.0))
+        self.cube_size = float(cfg.get("fixtures.cube_size", 25.0))
+        self.checkers: list[Checker] = []
+        self.dice: list[Die] = []
+        self.cube = CubeObj(1, np.array([*geom.cube_pose("centre").xy(), 0.0]))
+        self.held = None
+        self.held_offset = np.zeros(2)
+        self.vacuum = WorldVacuum(self)
+        self.events: list[str] = []
+        self.hands: list[np.ndarray] = []  # polygons of hands over the table, for the camera
+        self._uid = 0
+
+    # ------------------------------------------------------------------ setup
+    def _next_uid(self) -> int:
+        self._uid += 1
+        return self._uid
+
+    def set_position(self, white: Sequence[int], black: Sequence[int], sloppiness: float = 0.0) -> None:
+        """Lay out checkers for a position (each side's own 25-entry array)."""
+        from ..manip.planner import _Heights, side_locations
+
+        self.checkers = []
+        heights = _Heights([0] * 25, [0] * 25)
+        heights.h.clear()  # start from an empty table
+        for color, side in ((Color.WHITE, white), (Color.BLACK, black)):
+            for loc, n in side_locations(side, color).items():
+                for _ in range(n):
+                    slot = heights.put(loc, color)
+                    self._drop_new(color, slot, sloppiness)
+
+    def _nudge(self, xy: np.ndarray, exclude=None) -> np.ndarray:
+        """What a hand does: a checker put down overlapping a neighbour's edge gets
+        pushed flush against it rather than left leaning on it."""
+        xy = np.asarray(xy, float).copy()
+        for _ in range(4):
+            moved = False
+            for c in self.checkers:
+                if c is exclude or c is self.held:
+                    continue
+                v = xy - c.pos[:2]
+                d = float(np.linalg.norm(v))
+                if 0.45 * self.cd < d < 0.98 * self.cd:
+                    xy = c.pos[:2] + v / d * 0.98 * self.cd
+                    moved = True
+            if not moved:
+                break
+        return xy
+
+    def _drop_new(self, color: Color, slot: Slot, sloppiness: float) -> Checker:
+        pose = self.geom.pose(slot)
+        xy = pose.xy() + (self.rng.normal(0, sloppiness, 2) if sloppiness else 0.0)
+        if sloppiness:
+            xy = self._nudge(xy)
+        c = Checker(color, np.array([xy[0], xy[1], 0.0]), uid=self._next_uid(), thickness=self.ct)
+        c.pos[2], c.tilted = self._support(xy, exclude=c)
+        self.checkers.append(c)
+        return c
+
+    def set_dice(self, values: Sequence[int]) -> None:
+        self.dice = []
+        for v in values:
+            self.dice.append(Die(int(v), np.array([*self._tray_spot(), 0.0]), self.rng.uniform(0, math.pi / 2), False, self._next_uid()))
+
+    # ------------------------------------------------------------------ physics helpers
+    def tip(self) -> np.ndarray:
+        """Where the cup really is, in the board frame."""
+        return self.mount.arm_to_board(self.arm.true_tip())
+
+    def _support(self, xy: np.ndarray, exclude=None) -> tuple[float, bool]:
+        """Resting height for a checker dropped at xy, and whether it ends up tilted.
+
+        Closer than 0.9 diameters to another checker and it lands on top of it (tilted
+        unless it is nearly centred); further apart and it just nudges up against it."""
+        z, tilted = 0.0, False
+        for c in self.checkers:
+            if c is exclude or c is self.held:
+                continue
+            d = float(np.linalg.norm(c.pos[:2] - xy))
+            if d < self.cd * 0.9 and c.top > z:
+                z = c.top
+                tilted = d > 0.3 * self.cd
+        return z, tilted
+
+    def _tray_spot(self) -> np.ndarray:
+        x0, y0, x1, y1 = self.geom.dice_tray()
+        m = self.die_size * 0.75
+        for _ in range(100):
+            p = self.rng.uniform([x0 + m, y0 + m], [x1 - m, y1 - m])
+            if all(np.linalg.norm(p - d.pos[:2]) > self.die_size * 1.5 for d in self.dice if d is not self.held):
+                return p
+        return p
+
+    def _try_grip(self) -> bool:
+        tip = self.tip()
+        if self.held is not None:
+            return True
+        candidates = []
+        for c in self.checkers:
+            d = float(np.linalg.norm(c.pos[:2] - tip[:2]))
+            if d <= self.cd / 2 - self.cup_r and c.top - self.compliance <= tip[2] <= c.top + 0.5 and not c.tilted:
+                candidates.append((c.top, c))
+        for die in self.dice:
+            d = float(np.linalg.norm(die.pos[:2] - tip[:2]))
+            top = die.pos[2] + self.die_size
+            if d <= self.die_size / 2 - self.cup_r + 0.5 and top - self.compliance <= tip[2] <= top + 0.5 and not die.cocked:
+                candidates.append((top, die))
+        d = float(np.linalg.norm(self.cube.pos[:2] - tip[:2]))
+        top = self.cube.pos[2] + self.cube_size
+        if d <= self.cube_size / 2 - self.cup_r + 0.5 and top - self.compliance <= tip[2] <= top + 0.5:
+            candidates.append((top, self.cube))
+        if not candidates:
+            # Pressed onto bare board: the cup seals on the surface (that is how I probe
+            # heights during calibration), but there is nothing to carry.
+            x0, y0, x1, y1 = self.geom.field_bounds()
+            if -self.compliance <= tip[2] <= 0.5 and x0 <= tip[0] <= x1 and y0 <= tip[1] <= y1:
+                self.events.append("seal on board")
+                return True
+            self.events.append("miss")
+            return False
+        _, obj = max(candidates, key=lambda t: t[0])
+        # It must be the top of its stack: nothing resting on it.
+        if isinstance(obj, Checker) and any(o is not obj and o.pos[2] > obj.pos[2] + 1 and
+                                            np.linalg.norm(o.pos[:2] - obj.pos[:2]) < self.cd * 0.9 for o in self.checkers):
+            self.events.append("covered")
+            return False
+        self.held = obj
+        self.held_offset = obj.pos[:2] - tip[:2]
+        self.events.append(f"grip {type(obj).__name__.lower()}")
+        return True
+
+    def _release(self) -> None:
+        if self.held is None:
+            return
+        obj, self.held = self.held, None
+        tip = self.tip()
+        xy = tip[:2] + self.held_offset + self.rng.normal(0, self.slip, 2)
+        if isinstance(obj, Die):
+            mouth = self.geom.tower_mouth()
+            if np.linalg.norm(tip[:2] - mouth.xy()) < 20 and tip[2] > mouth.z - 25:
+                obj.value = int(self.rng.integers(1, 7))
+                obj.pos = np.array([*self._tray_spot(), 0.0])
+                obj.yaw = float(self.rng.uniform(0, math.pi / 2))
+                obj.cocked = bool(self.rng.random() < self.p_cocked)
+                self.events.append(f"tumble {obj.value}{' cocked' if obj.cocked else ''}")
+                return
+            obj.pos = np.array([xy[0], xy[1], 0.0])
+            return
+        if isinstance(obj, CubeObj):
+            obj.pos = np.array([xy[0], xy[1], 0.0])
+            return
+        z, tilted = self._support(xy, exclude=obj)
+        if tip[2] - self.ct - z > 8.0:
+            # Dropped from high up: it bounces somewhere nearby.
+            xy = xy + self.rng.normal(0, 4.0, 2)
+            z, tilted = self._support(xy, exclude=obj)
+        obj.pos = np.array([xy[0], xy[1], z])
+        obj.tilted = tilted
+        self.events.append("release" + (" tilted" if tilted else ""))
+
+    # ------------------------------------------------------------------ the human
+    def human_transfer(self, color: Color, src: Slot, dst: Slot) -> None:
+        """The human moves one checker by hand: picked from wherever it really is,
+        put down roughly where it belongs."""
+        c = self.find_checker(src, color)
+        if c is None:
+            raise ValueError(f"no {color.name} checker at {src}")
+        pose = self.geom.pose(dst)
+        self.checkers.remove(c)
+        xy = self._nudge(pose.xy() + self.rng.normal(0, self.human_sloppiness, 2))
+        c.pos = np.array([xy[0], xy[1], 0.0])
+        c.pos[2], c.tilted = self._support(xy, exclude=c)
+        c.tilted = False  # people square their stacks up
+        self.checkers.append(c)
+
+    def human_roll(self) -> list[int]:
+        for d in self.dice:
+            d.value = int(self.rng.integers(1, 7))
+            d.pos = np.array([*self._tray_spot(), 0.0])
+            d.yaw = float(self.rng.uniform(0, math.pi / 2))
+            d.cocked = bool(self.rng.random() < self.p_cocked)
+        return [d.value for d in self.dice]
+
+    # ------------------------------------------------------------------ queries
+    def find_checker(self, slot: Slot, color: Color | None = None) -> Checker | None:
+        """The physical checker that best matches a slot: right colour, nearest the slot
+        centre, and on top of its stack."""
+        pose = self.geom.pose(slot)
+        best, best_d = None, 1e9
+        for c in self.checkers:
+            if color is not None and c.color is not color:
+                continue
+            d = float(np.linalg.norm(c.pos[:2] - pose.xy())) + 0.5 * abs(c.top - pose.z)
+            if d < best_d:
+                best, best_d = c, d
+        return best if best_d < self.cd else None
+
+    def top_checker_near(self, xy, color: Color | None = None, radius: float | None = None) -> Checker | None:
+        r = radius if radius is not None else self.cd * 0.8
+        near = [c for c in self.checkers if (color is None or c.color is color) and np.linalg.norm(c.pos[:2] - xy) < r]
+        return max(near, key=lambda c: c.pos[2]) if near else None
+
+    def counts(self) -> tuple[list[int], list[int], dict]:
+        """Read the table back into (white, black) 25-entry arrays by region, plus
+        problems: checkers outside any region, tilted ones."""
+        from ..core.position import to_absolute_point
+
+        sides = {Color.WHITE: [0] * 25, Color.BLACK: [0] * 25}
+        problems = {"outside": [], "tilted": []}
+        for c in self.checkers:
+            where, idx = self.geom.locate(c.pos[0], c.pos[1])
+            if c.tilted:
+                problems["tilted"].append(c.uid)
+            if where == "point":
+                own = to_absolute_point(c.color, idx)  # absolute <-> own is the same map both ways
+                sides[c.color][own - 1] += 1
+            elif where == "bar":
+                sides[c.color][24] += 1
+            elif where == "off" or self._in_human_off(c.pos):
+                pass
+            else:
+                problems["outside"].append(c.uid)
+        return sides[Color.WHITE], sides[Color.BLACK], problems
+
+    def _in_human_off(self, pos) -> bool:
+        x0, y0, x1, y1 = self.geom.fixtures["human_bearoff_region"]
+        return x0 <= pos[0] <= x1 and y0 <= pos[1] <= y1
+
+    def slot_error(self, slot: Slot, color: Color) -> float:
+        c = self.find_checker(slot, color)
+        return math.inf if c is None else float(np.linalg.norm(c.pos[:2] - self.geom.pose(slot).xy()))
+
+    def snapshot(self) -> dict:
+        tip = self.tip()
+        held_xy = tip[:2] + self.held_offset if self.held is not None else None
+        out = {"checkers": [], "dice": [], "cube": None, "tip": tip, "hands": [h.copy() for h in self.hands]}
+        for c in self.checkers:
+            pos = c.pos.copy()
+            if c is self.held:
+                pos = np.array([held_xy[0], held_xy[1], tip[2] - self.ct])
+            out["checkers"].append({"color": c.color, "pos": pos, "tilted": c.tilted, "uid": c.uid})
+        for d in self.dice:
+            pos = d.pos.copy()
+            if d is self.held:
+                pos = np.array([held_xy[0], held_xy[1], tip[2] - self.die_size])
+            out["dice"].append({"value": d.value, "pos": pos, "yaw": d.yaw, "cocked": d.cocked, "uid": d.uid})
+        out["cube"] = {"value": self.cube.value, "pos": self.cube.pos.copy(), "yaw": self.cube.yaw}
+        return out
+
+
+def slot_for(place: Place, index: int, k: int, color: Color) -> Slot:
+    return Slot(place, index, k, color)
