@@ -1,7 +1,7 @@
 """Scripted dice-skill demonstrations on the simulated table, saved as a LeRobot v3 dataset.
 
-The brief's stretch goal was scripted demos in MuJoCo with domain randomisation, to
-co-train with the real teleoperated ones. My simulator already has the arm (sag,
+The usual way to stretch a few real teleoperated demos is to co-train with scripted
+ones in MuJoCo, with domain randomisation. My simulator already has the arm (sag,
 stiction and all), the tray, the tower and a camera renderer, so I do it there: the
 scripted jaw policy rolls one die at a time, the rendered overhead view is cropped to
 the dice corner, lighting and camera noise change every episode, and only the attempts

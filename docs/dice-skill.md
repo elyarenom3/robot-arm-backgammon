@@ -72,9 +72,9 @@ python scripts/sim_dice_demos.py --episodes 60 --out datasets/sim-dice
 
 Lighting, camera noise and how sloppily the script knows where the die is change every
 episode, and only the attempts that got the die down the tower are kept. That's the
-brief's stretch goal (scripted demos in simulation with domain randomisation) done in
-my own simulator rather than MuJoCo, because mine already has this arm's sag and
-stiction in it.
+usual way to stretch a handful of real demos (scripted ones in simulation, with domain
+randomisation), done in my own simulator rather than MuJoCo, because mine already has
+this arm's sag and stiction in it.
 
 ## 2. Training
 

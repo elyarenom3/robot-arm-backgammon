@@ -1,4 +1,4 @@
-"""How well do the eyes work? The perception numbers from the brief, measured on
+"""How well do the eyes work? The perception numbers I care about, measured on
 rendered tables where I know the truth.
 
 For each scene I take a random position, roll, play a random legal move, lay the

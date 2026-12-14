@@ -1,5 +1,5 @@
-"""Score a dice policy the way the brief asks: N trials, the learned success rate and
-the fallback's, separately, with intervals.
+"""Score a dice policy: N trials, the learned success rate and the fallback's,
+separately, with intervals.
 
 A trial is one die, starting somewhere random in the tray, the arm parked or hovering.
 Success for the policy means the die went down the tower without the suction fallback.
