@@ -9,13 +9,9 @@ got other things to do. So I'm building the opponent: a small robot arm on the o
 side of a real board, with a camera over the table, that rolls its own dice, moves
 its own checkers, keeps track of everything I do, and plays properly well.
 
-This repo is that robot: the brain, the eyes, the hands, the mouth, and a simulator
-good enough that most of it was built and tested before the arm ever moved a checker.
-
 ## What it actually does
 
-You sit on one side of an ordinary backgammon board. On the other side is a
-[Waveshare RoArm-M3](https://www.waveshare.com/wiki/RoArm-M3) with a suction cup
+[Waveshare RoArm-M3](https://www.waveshare.com/wiki/RoArm-M3) 
 where its gripper would be, and a camera looks down at the whole table.
 
 - **You** roll your dice into the tray and move your checkers by hand, like a normal
@@ -36,17 +32,13 @@ where its gripper would be, and a camera looks down at the whole table.
 ## How it works (the short version)
 
 **The brain.** The robot plays with [GNU Backgammon](https://www.gnu.org/software/gnubg/)
-at 3-ply, which is far stronger than me and probably than you. I also trained my own
-net by self-play, PureTD style (temporal-difference learning, the way TD-Gammon did it,
-with a few modern tricks). It's the bit I'm proudest of and the bit that's still
-learning. Right now a 256x256 net, after about 770,000 games against itself, beats my
+at 3-ply, which is far stronger than me. I also trained my own net by self-play, PureTD style (temporal-difference learning, the way TD-Gammon did it, with a few modern tricks). It's the bit I'm proudest of and the bit that's still learning. Right now a 256x256 net, after about 770,000 games against itself, beats my
 hand-written heuristic player by roughly 0.9 points a game and loses to gnubg 0-ply by
-0.2 to 0.4. So gnubg drives the robot for now, and the net is the thing I keep
-training.
+0.2 to 0.4. 
 
 **The eyes.** One overhead camera. ArUco markers on the board corners tell it exactly
 where the board is, every time it starts, so a nudged tripod costs nothing. A checker
-detector finds the checkers. The fun part is what comes next: it doesn't just count
+detector finds the checkers. And it doesn't just count
 them. It knows the position before your turn and the dice you rolled, so it asks
 *which legal move best explains what I'm looking at?* That's a small Bayesian
 estimate over every legal play, plus "you're not finished yet" states, which makes it
@@ -55,7 +47,7 @@ anything looks like it's still in motion. Dice are read by a little CNN trained
 entirely on rendered images (98.5% on held-out renders, and it flags cocked dice
 rather than guessing), with a classical pip-counting reader as backup.
 
-**The hands.** The RoArm-M3 is a lovely, cheap, slightly floppy arm. It sags under its
+**The hands.** The RoArm-M3 is a lovely, (relatively) cheap, slightly floppy arm. It sags under its
 own weight and every joint has a bit of slop, so "go to x, y" lands a millimetre or
 three off, differently in different places. Checkers are 35 mm across and a crowded
 point leaves very little room. So the arm calibrates itself against the camera: it carries
@@ -67,15 +59,15 @@ approaches every spot the same way (so the slop always settles the same side), s
 round its own base instead of reaching through it, and checks that every checker
 actually landed where it meant it to.
 
-**The mouth.** A side screen (a web page, so any tablet or laptop on the network
+ A side screen (a web page, so any tablet or laptop on the network
 works) shows the board, the dice, what the robot thinks of its options, and big
 buttons for Done, Double and Pause. The robot speaks through whatever text-to-speech
 the machine has, and can listen for a handful of words ("done", "double", "pause",
 "take", "drop") with an offline speech model. Run it with `--llm` and an API key and a
 language model rewrites its comments so they're less repetitive. Without one, it uses its own
-templates and is merely a bit dry.
+templates and is just a bit more dry.
 
-**The simulator.** Most of this was built against a simulated table: a simulated arm
+Most of this was built against a simulated table: a simulated arm
 that sags and sticks like the real one, a physics-ish world where dropped checkers
 slide off neighbours and dice land cocked against the tray wall, a renderer that
 draws what the overhead camera would see, and a simulated human who rolls, moves
@@ -267,5 +259,3 @@ same in ROS 2. The real rig code is written and runs against the simulated arm, 
 the printed parts are designed, but the physical arm hasn't played its first real game
 yet. That's next. After that: real demos for the dice skill, and more training for
 my net until it stops losing to gnubg.
-
-If it ever beats me, I'll pretend I let it.
