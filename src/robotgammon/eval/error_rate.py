@@ -75,8 +75,10 @@ def score_game(game: Game, reference: Engine, color=None) -> ErrorReport:
     from ..core.match import MatchState
 
     report = ErrorReport()
-    replay = Game(match=MatchState(length=game.match.length, jacoby=game.match.jacoby, use_cube=game.match.use_cube))
-    replay.match.score = list(game.match.score)
+    score, crawford, crawford_played = game.start
+    replay = Game(match=MatchState(length=game.match.length, score=list(score), crawford_game=crawford,
+                                   crawford_played=crawford_played, jacoby=game.match.jacoby,
+                                   use_cube=game.match.use_cube))
     for a in game.actions:
         if a.kind is ActionKind.ROLL:
             if replay.turn is None:

@@ -55,6 +55,13 @@ class Game:
     result: GameResult | None = None
     points: int = 0
     resign_offer: tuple[Color, GameResult] | None = None
+    # The match as it stood when this game began: (score, crawford_game, crawford_played).
+    # Finishing the game changes the match, and replaying it needs the old state.
+    start: tuple = field(init=False, repr=False, default=())
+
+    def __post_init__(self) -> None:
+        m = self.match
+        self.start = (tuple(m.score), m.crawford_game, m.crawford_played)
 
     # ------------------------------------------------------------------ views
     def position(self, color: Color | None = None) -> Position:

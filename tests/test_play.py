@@ -93,3 +93,24 @@ def test_gnubg_scores_random_play_badly():
     best = score_game(log.games[0].game, ref, Color.BLACK)
     assert rand.error_rate_memg > 20
     assert best.error_rate_memg == pytest.approx(0.0, abs=1e-6)
+
+
+def test_a_finished_match_game_is_scored_from_its_starting_score():
+    """Finishing the last game of a match moves the score past the match length. The
+    scorer must replay the game at the score it was played at, or gnubg refuses the
+    cube information (that broke the post-game report on 1-point matches)."""
+    seen = []
+
+    class Spy(HeuristicEngine):
+        def rank_plays(self, pos, dice, ctx=None):
+            seen.append(ctx)
+            return super().rank_plays(pos, dice, ctx)
+
+    log = MatchLog(length=1)
+    eng = HeuristicEngine()
+    m = play_match(1, EnginePlayer(eng), EnginePlayer(eng), RandomDice(3), log)
+    assert m.is_over()
+    game = log.games[0].game
+    assert game.start == ((0, 0), False, False)
+    score_game(game, Spy(), Color.BLACK)
+    assert seen and all(c.my_score == 0 and c.opp_score == 0 for c in seen)
