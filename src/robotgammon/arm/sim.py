@@ -68,6 +68,9 @@ class SimArm(ArmDriver):
         self.roll = 0.0
         self.gripper = 3.14
         self.last_target: dict[str, float] = dict(self.enc)
+        # The world can stop the jaw short of where it was told to go (a die in it):
+        # given the commanded angle it returns the angle the jaw really reaches.
+        self.on_gripper = None
 
     # ------------------------------------------------------------------ physics
     def _gravity(self, q: dict[str, float]) -> dict[str, float]:
@@ -105,8 +108,6 @@ class SimArm(ArmDriver):
     # ------------------------------------------------------------------ driver API
     def move_to(self, x, y, z, pitch, roll=0.0, gripper=None) -> None:
         self.commands += 1
-        if gripper is not None:
-            self.gripper = gripper
         self.roll = roll
         if not self.torque_on:
             return
@@ -116,6 +117,10 @@ class SimArm(ArmDriver):
                 raise ArmLimitError(f"unreachable firmware target {(x, y, z, pitch)}")
             return
         self._settle(j)
+        # The jaw moves after the arm has got there, so what it closes on is what's
+        # at the new pose.
+        if gripper is not None:
+            self.gripper = self.on_gripper(gripper) if self.on_gripper is not None else gripper
         self.clock += 1 / 30
 
     def feedback(self) -> Feedback:

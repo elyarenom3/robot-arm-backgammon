@@ -263,6 +263,7 @@ class GameManager:
                 self.ask_for_help("I can only see one die. Could you put both in the tray and press done?")
                 self.locate_dice()
                 continue
+            self.emit("robot_rolling")
             n = self.table.robot_roll(list(self.dice_xy))
             if n < 2:
                 self.ask_for_help("I couldn't get hold of a die. Could you drop both down the tower for me and press done?")
@@ -337,6 +338,7 @@ class GameManager:
         if self._last_img is not None:
             self.per.hands.set_background(self._last_img)
         self.per.hands.expected = [self.geom.pose(s).xy() for t in transfers for s in (t.src, t.dst)]
+        self.emit("robot_moving", play=text, transfers=len(transfers))
         executor = Executor(self.table.manip, lambda slot, color: self.per.locate(slot, color, start_view),
                             place_tol=self.cfg.place_tol, verify_every=False,
                             place_adjust=self._placement_adjuster(start_view))

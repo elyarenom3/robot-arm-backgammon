@@ -101,6 +101,9 @@ class ArmController:
     # Board xy of whatever is_clear last found in my way (its caller fills this in).
     blocked_by: list = field(default_factory=list)
     log: list[tuple] = field(default_factory=list)
+    # Called after every command with (board x, y, z, pitch) and the gripper (None: as
+    # it was). The game recorder listens here.
+    on_send: list = field(default_factory=list)
 
     @staticmethod
     def from_config(cfg: RigConfig, driver: ArmDriver, mount=None, **kw) -> ArmController:
@@ -195,6 +198,8 @@ class ArmController:
         self.driver.move_to(fx, fy, fz, pitch, self.roll, gripper)
         self.current = np.array([p[0], p[1], p[2], pitch], float)
         self.trail.append(self.current[:3].copy())
+        for fn in self.on_send:
+            fn(self.current, gripper)
 
     # ------------------------------------------------------------------ joint-space legs
     def approach_joints(self, target, pitch: float) -> tuple[dict, dict]:

@@ -76,7 +76,7 @@ class WorldVacuum(SimVacuum):
         self.sealed = self.world._try_grip()
 
     def release(self) -> None:
-        self.world._release()
+        self.world._release(by="cup")
         super().release()
 
     def holding(self) -> bool | None:
@@ -115,8 +115,17 @@ class SimWorld:
         self.dice: list[Die] = []
         self.cube = CubeObj(1, np.array([*geom.cube_pose("centre").xy(), 0.0]))
         self.held = None
+        self.held_by = ""  # "cup" or "jaw"
         self.held_offset = np.zeros(2)
         self.vacuum = WorldVacuum(self)
+        # The stock gripper's jaw, for the learned dice skill: it grips a die between
+        # the moving jaw and the cup sleeve on the fixed jaw. In here it grips at the
+        # tool point, which is close enough to test the plumbing, not the physics.
+        self.jaw_open = False
+        self.jaw_closes_at = 2.5  # commanded angle from which I count the jaw as closing
+        self.jaw_on_die = 2.75  # where a 19 mm die stops it (3.14 is fully shut)
+        self.p_jaw_cocked = 0.5  # a die leaning on the wall is awkward to get the jaws round
+        arm.on_gripper = self._jaw
         self.events: list[str] = []
         self.hands: list[np.ndarray] = []  # polygons of hands over the table, for the camera
         self._uid = 0
@@ -238,12 +247,41 @@ class SimWorld:
             self.events.append("covered")
             return False
         self.held = obj
+        self.held_by = "cup"
         self.held_offset = obj.pos[:2] - tip[:2]
         self.events.append(f"grip {type(obj).__name__.lower()}")
         return True
 
-    def _release(self) -> None:
-        if self.held is None:
+    def _jaw(self, cmd: float) -> float:
+        """The jaw was told to go to `cmd`: where does it really end up?"""
+        closing = cmd >= self.jaw_closes_at
+        if self.held is not None and self.held_by == "cup":
+            self.jaw_open = not closing
+            return cmd
+        if not closing:
+            if self.held is not None and self.held_by == "jaw":
+                self._release(by="jaw")
+            self.jaw_open = True
+            return cmd
+        if self.held is not None:  # already holding a die in the jaw
+            return min(cmd, self.jaw_on_die)
+        was_open, self.jaw_open = self.jaw_open, False
+        if not was_open:
+            return cmd  # pushing a shut jaw onto something doesn't pick it up
+        tip = self.tip()
+        for die in self.dice:
+            d = float(np.linalg.norm(die.pos[:2] - tip[:2]))
+            if d <= 5.0 and 0.2 * self.die_size <= tip[2] <= 0.9 * self.die_size and (
+                    not die.cocked or self.rng.random() < self.p_jaw_cocked):
+                self.held, self.held_by = die, "jaw"
+                self.held_offset = die.pos[:2] - tip[:2]
+                self.events.append("jaw grip die")
+                return min(cmd, self.jaw_on_die)
+        self.events.append("jaw miss")
+        return cmd
+
+    def _release(self, by: str | None = None) -> None:
+        if self.held is None or (by is not None and self.held_by != by):
             return
         obj, self.held = self.held, None
         tip = self.tip()
@@ -361,7 +399,8 @@ class SimWorld:
         for d in self.dice:
             pos = d.pos.copy()
             if d is self.held:
-                pos = np.array([held_xy[0], held_xy[1], tip[2] - self.die_size])
+                below = self.die_size / 2 if self.held_by == "jaw" else self.die_size
+                pos = np.array([held_xy[0], held_xy[1], tip[2] - below])
             out["dice"].append({"value": d.value, "pos": pos, "yaw": d.yaw, "cocked": d.cocked, "uid": d.uid,
                                 "tilt": d.tilt})
         out["cube"] = {"value": self.cube.value, "pos": self.cube.pos.copy(), "yaw": self.cube.yaw}
