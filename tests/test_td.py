@@ -160,14 +160,20 @@ def test_epsilon_is_the_share_of_random_decisions(monkeypatch):
 
 
 @needs_gnubg
-def test_distillation_moves_the_net_towards_gnubg():
+def test_distillation_moves_the_net_towards_gnubg(tmp_path):
     from robotgammon.td.distill import distill
     from robotgammon.td.trainer import TrainConfig, Trainer
 
     tr = Trainer(TrainConfig(hidden=(32,), games_per_round=32, lr=3e-3, batch_size=256, seed=2))
     log = []
-    distill(tr, n_positions=3000, plies=0, epochs=4, log_fn=log.append)
+    cache = tmp_path / "labels.npz"
+    distill(tr, n_positions=3000, plies=0, epochs=4, log_fn=log.append, cache=cache)
     gaps = [e["held_out_gap"] for e in log]
     # An untrained net is far from gnubg; a few epochs on gnubg's numbers bring it closer
     # on positions it never trained on.
     assert gaps[-1] < 0.7 * gaps[0]
+    # The labels are kept, and a second run uses them instead of asking gnubg again.
+    assert cache.exists()
+    log2 = []
+    distill(Trainer(TrainConfig(hidden=(32,), seed=3)), n_positions=3000, epochs=1, log_fn=log2.append, cache=cache)
+    assert log2[0] == {"distill_labels": str(cache), "positions": 3000}

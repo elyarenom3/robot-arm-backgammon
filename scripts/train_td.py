@@ -42,6 +42,8 @@ def main() -> None:
     ap.add_argument("--eval-games", type=int, default=200)
     ap.add_argument("--eval-gnubg", action="store_true")
     ap.add_argument("--distill", type=int, default=0, help="relabel this many positions with gnubg 2-ply")
+    ap.add_argument("--distill-epochs", type=int, default=3)
+    ap.add_argument("--labels", default=None, help="where to keep gnubg's labels (.npz), reused if it exists")
     args = ap.parse_args()
 
     cfg = TrainConfig(
@@ -81,7 +83,7 @@ def main() -> None:
     if args.distill:
         from robotgammon.td.distill import distill
 
-        distill(trainer, n_positions=args.distill)
+        distill(trainer, n_positions=args.distill, epochs=args.distill_epochs, cache=args.labels)
         # trainer.run only saves inside its loop, so with --rounds 0 (the usual way to
         # distill) nothing would be kept. I save the fine-tuned net here.
         trainer.out.mkdir(parents=True, exist_ok=True)
