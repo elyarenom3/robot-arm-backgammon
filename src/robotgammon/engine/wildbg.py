@@ -1,4 +1,7 @@
-"""wildbg over its HTTP JSON API (run it with `docker run -p 8082:8082 wildbg`).
+"""wildbg over its HTTP JSON API.
+
+    docker build -t wildbg -f docker/wildbg.Dockerfile docker
+    docker run -d --name wildbg -p 8082:8082 wildbg
 
 I use wildbg as a fast second opinion next to gnubg: the side screen shows when the two
 engines disagree, which makes for good commentary.
