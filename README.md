@@ -1,18 +1,14 @@
 # robot-arm-backgammon
 
-I want someone to play backgammon against.
-
-Not an app. Apps are fine, but I want the clack of checkers, dice bouncing off a tray
-wall, and an opponent sitting across the table who takes a while over a tough
-double and then says something mildly smug about it. My friends have, unreasonably,
-got other things to do. So I'm building the opponent: a small robot arm on the other
+I want someone to play backgammon against. My friends have, unreasonably,
+got other things to do. So I'm building the opponent, a small robot arm on the other
 side of a real board, with a camera over the table, that rolls its own dice, moves
 its own checkers, keeps track of everything I do, and plays properly well.
 
-## What it actually does
+## how it works 
 
-[Waveshare RoArm-M3](https://www.waveshare.com/wiki/RoArm-M3) 
-where its gripper would be, and a camera looks down at the whole table.
+this is my arm: [Waveshare RoArm-M3](https://www.waveshare.com/wiki/RoArm-M3) 
+the only extra hardware is the camera i attached.
 
 - **You** roll your dice into the tray and move your checkers by hand, like a normal
   person. Nothing to press, though there's a side screen with buttons if you want them.
