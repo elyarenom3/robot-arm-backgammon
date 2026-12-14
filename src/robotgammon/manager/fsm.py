@@ -218,6 +218,9 @@ class GameManager:
             if r2.any_cocked:
                 self.dice_xy = [d.xy for d in r2.dice]
                 raise _Cocked()
+        return self._ask_dice()
+
+    def _ask_dice(self) -> tuple[int, int]:
         ans = self.io.ask("I can't read the dice. What do they say?", [f"{a}{b}" for a in range(1, 7) for b in range(a, 7)])
         if ans is None:
             raise NeedHelp("dice unreadable")
@@ -246,7 +249,13 @@ class GameManager:
                 self.say("One of them is cocked. Rolling again.")
                 if self.turns:
                     self.turns[-1].rerolls += 1
-        raise NeedHelp("could not get a clean roll")
+        # Still cocked after several rolls: the tray keeps tipping them, or I keep
+        # misjudging a flat die. Either way a person sorts it out in a second.
+        self.ask_for_help("I keep seeing a cocked die. Could you lay both dice flat in the tray and press done?")
+        try:
+            return self.read_dice("robot")
+        except _Cocked:
+            return self._ask_dice()
 
     # ------------------------------------------------------------------ opening
     def opening(self) -> None:

@@ -69,6 +69,9 @@ class SimHuman:
             self._reroll = True
         if event == "help":
             self._expected = payload.get("expected")
+            if "dice flat" in payload.get("text", ""):
+                for d in self.world.dice:
+                    d.cocked, d.tilt = False, 0.0
         if event == "say" and "set the board up" in payload.get("text", ""):
             self._setup = True
 

@@ -162,3 +162,23 @@ def test_one_game_with_the_camera_in_the_loop(rig):
     res = play_sim_match(mgr, human, table, length=1)
     assert res.misreads == 0
     assert _board_matches_game(mgr, rig.world)
+
+
+def test_robot_asks_when_every_roll_looks_cocked(rig):
+    """If the dice reader calls a die cocked roll after roll, the robot asks the person
+    to lay the dice flat, and failing that, what they show, instead of giving up."""
+    mgr, human, table, rig = make_sim_session(seed=5, perception="oracle", rig=rig)
+    honest = mgr.per.dice
+
+    def always_cocked(img):
+        r = honest(img)
+        for d in r.dice:
+            d.cocked = True
+        return r
+
+    mgr.per.dice = always_cocked
+    a, b = mgr.robot_roll()
+    assert sorted((a, b)) == sorted(d.value for d in rig.world.dice)
+    said = " ".join(t for _, t in mgr.io.transcript)
+    assert "lay both dice flat" in said and "What do they say?" in said
+    assert not any(d.cocked for d in rig.world.dice)
