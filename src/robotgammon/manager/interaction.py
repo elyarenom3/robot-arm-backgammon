@@ -22,6 +22,8 @@ class HumanEvent:
 
 
 class Interaction(abc.ABC):
+    paused: bool = False  # set by a "pause" from the screen or voice, cleared by "resume"
+
     @abc.abstractmethod
     def say(self, text: str, **meta) -> None:
         """Speak (or show) a line."""
@@ -81,6 +83,14 @@ class QueueInteraction(Interaction):
             return None
 
     def push(self, event: HumanEvent) -> None:
+        # Pause and resume act at once (the arm checks `paused` mid-move); they are
+        # not queued behind whatever the manager is waiting for.
+        if event.kind == "pause":
+            self.paused = True
+            return
+        if event.kind == "resume":
+            self.paused = False
+            return
         self.events.put(event)
 
 

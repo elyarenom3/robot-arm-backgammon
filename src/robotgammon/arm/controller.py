@@ -85,6 +85,7 @@ class ArmController:
     max_pitch: float = math.radians(110)
     park_point: tuple[float, float, float] = (242.0, -40.0, 120.0)
     is_clear: Callable[[np.ndarray], bool] | None = None
+    paused: Callable[[], bool] | None = None  # the human pressed pause: hold still until resumed
     pause_timeout: float = 30.0
     roll: float = 0.0
     current: np.ndarray | None = None  # board x, y, z, pitch of the last command
@@ -237,6 +238,12 @@ class ArmController:
 
     # ------------------------------------------------------------------ paths
     def _check_clear(self, path_xy: np.ndarray) -> None:
+        if self.paused is not None and self.paused():
+            # Asked to stop: hold where I am for as long as it takes.
+            self.driver.hold()
+            self.log.append(("user pause", tuple(path_xy[-1])))
+            while self.paused():
+                self.driver.wait(0.1)
         if self.is_clear is None or self.is_clear(path_xy):
             return
         self.driver.hold()
@@ -263,7 +270,7 @@ class ArmController:
         pts = segment(start, goal4, self.limits, v_max=speed)
         self._check_clear(np.array([start[:2], goal4[:2]]))
         for i, w in enumerate(pts):
-            if self.is_clear is not None and i % 6 == 5:
+            if (self.is_clear is not None or self.paused is not None) and i % 6 == 5:
                 self._check_clear(np.array([w[:2], goal4[:2]]))
             self.send(w[:3], float(w[3]), adapt=adapt)
         self.log.append(("line", tuple(np.round(goal4, 2))))

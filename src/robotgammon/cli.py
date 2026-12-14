@@ -85,6 +85,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--ui", action="store_true", help="serve the side screen while simulating")
     s.set_defaults(func=_cmd_sim)
 
+    from .rig.commands import add_rig_parser
+
+    add_rig_parser(sub)
+
     args = parser.parse_args(argv)
     return int(args.func(args) or 0)
 

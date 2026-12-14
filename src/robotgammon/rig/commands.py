@@ -1,0 +1,320 @@
+"""`robotgammon rig ...`: everything that touches the real hardware.
+
+    rig camera   calibrate the overhead camera from ChArUco photos
+    rig arm      calibrate where the arm really puts checkers (needs the camera done)
+    rig check    quick accuracy check; refit if it has drifted
+    rig park     move the arm out of the way and stop
+    rig play     play a match against the robot
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .config import RigConfig
+from .live import CALIB_DIR, RigSetupError, build_live_rig, calibration_z, puck_observer
+
+
+def _cfg(args) -> RigConfig:
+    over = Path(args.config) if getattr(args, "config", None) else None
+    return RigConfig.load(override=over if over and over.exists() else None)
+
+
+def add_rig_parser(sub) -> None:
+    rig = sub.add_parser("rig", help="the real robot: calibrate it, then play it")
+    rsub = rig.add_subparsers(dest="rig_cmd", required=True)
+
+    def common(p):
+        p.add_argument("--arm", default="serial:/dev/ttyUSB0", help="serial:PORT, wifi:HOST or sim")
+        p.add_argument("--vacuum", default="arm", help="serial:PORT, arm or sim")
+        p.add_argument("--config", default="configs/local.yaml", help="overrides on top of configs/rig.yaml")
+        p.add_argument("--calib", default=str(CALIB_DIR))
+
+    c = rsub.add_parser("camera", help="calibrate the overhead camera (ChArUco board)")
+    c.add_argument("--images", help="folder of photos of the ChArUco board")
+    c.add_argument("--capture", type=int, default=0, help="grab this many frames from the camera instead")
+    c.add_argument("--device", default=None)
+    c.add_argument("--config", default="configs/local.yaml")
+    c.add_argument("--calib", default=str(CALIB_DIR))
+    c.set_defaults(func=rig_camera)
+
+    a = rsub.add_parser("arm", help="calibrate the arm against the camera with a checker")
+    common(a)
+    a.add_argument("--spacing", type=float, default=70.0)
+    a.add_argument("--extra", type=int, default=8, help="extra points where the model is least sure")
+    a.add_argument("--puck", default=None, help="x,y where I put the calibration checker (default: my bar)")
+    a.add_argument("--probe", action="store_true", help="also probe board heights with the vacuum")
+    a.add_argument("--gravity", action="store_true", help="also fit the sag model from joint feedback")
+    a.set_defaults(func=rig_arm)
+
+    k = rsub.add_parser("check", help="place at a few random points and report the error")
+    common(k)
+    k.add_argument("--points", type=int, default=8)
+    k.add_argument("--tol", type=float, default=1.5)
+    k.add_argument("--puck", default=None)
+    k.set_defaults(func=rig_check)
+
+    pk = rsub.add_parser("park", help="move the arm to its parking spot")
+    common(pk)
+    pk.set_defaults(func=rig_park)
+
+    pl = rsub.add_parser("play", help="play a match against the robot")
+    common(pl)
+    pl.add_argument("--length", type=int, default=5, help="match length, 0 for money")
+    pl.add_argument("--games", type=int, default=1, help="games to play when --length 0")
+    pl.add_argument("--engine", default="gnubg:3", help="what I play with")
+    pl.add_argument("--prior", default="gnubg:0", help="cheap engine for reading moves and commentary")
+    pl.add_argument("--name", default="human")
+    pl.add_argument("--host", default="0.0.0.0", help="side screen address (0.0.0.0 = whole network)")
+    pl.add_argument("--port", type=int, default=8765)
+    pl.add_argument("--tts", default="auto", help="say, espeak-ng, espeak, pyttsx3, print or none")
+    pl.add_argument("--voice-model", default=None, help="vosk model folder to listen for commands")
+    pl.add_argument("--llm", action="store_true", help="let Claude phrase the commentary")
+    pl.add_argument("--out", default="runs/rig")
+    pl.add_argument("--no-cnn", action="store_true", help="read dice with the template reader only")
+    pl.set_defaults(func=rig_play)
+
+
+# ---------------------------------------------------------------------- camera
+def rig_camera(args: argparse.Namespace) -> int:
+    import cv2
+
+    from ..calibration.camera import calibrate_charuco, charuco_board
+
+    images = []
+    if args.images:
+        for f in sorted(Path(args.images).glob("*")):
+            if f.suffix.lower() in (".png", ".jpg", ".jpeg"):
+                img = cv2.imread(str(f))
+                if img is not None:
+                    images.append(img)
+    elif args.capture:
+        cfg = _cfg(args)
+        oc = cfg["cameras"]["overhead"]
+        cap = cv2.VideoCapture(oc.get("device", 0) if args.device is None else args.device)
+        w, h = oc.get("resolution", (1920, 1080))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        for i in range(args.capture):
+            input(f"Hold the ChArUco board somewhere new (tilt it too) and press enter [{i + 1}/{args.capture}] ")
+            for _ in range(3):
+                cap.grab()
+            ok, img = cap.read()
+            if ok:
+                images.append(img)
+        cap.release()
+    if len(images) < 6:
+        print("I need at least 6 photos of the ChArUco board (more is better, 15-25 is plenty).")
+        return 1
+    intr = calibrate_charuco(images, charuco_board())
+    out = Path(args.calib) / "intrinsics.json"
+    intr.save(out)
+    print(f"camera calibrated from {len(images)} images, RMS {intr.rms:.3f} px -> {out}")
+    if intr.rms > 1.0:
+        print("That RMS is high: check the board is flat and the photos are sharp.")
+    return 0
+
+
+# ---------------------------------------------------------------------- arm
+def _puck_start(args, rig) -> np.ndarray:
+    if args.puck:
+        x, y = (float(v) for v in args.puck.split(","))
+        return np.array([x, y])
+    from ..rig.geometry import Place, Slot
+
+    return rig.geom.pose(Slot(Place.BAR, int(rig.geom.robot_color), 0, rig.geom.robot_color)).xy()
+
+
+def _puck_grid(rig, spacing: float) -> np.ndarray:
+    """Calibration targets the camera can check with a checker: the field and my off
+    tray. (The dice tray is read by the dice reader instead; the model extends there.)"""
+    from ..calibration.procedure import calibration_grid
+
+    pts = calibration_grid(rig.geom, spacing, z=calibration_z(rig.geom, rig.manip), include_fixtures=True)
+    keep = []
+    for p in pts:
+        where, _ = rig.geom.locate(p[0], p[1])
+        if where in ("point", "bar", "off"):
+            keep.append(p)
+    return np.array(keep)
+
+
+def rig_arm(args: argparse.Namespace) -> int:
+    from ..calibration.procedure import calibrate, fit_gravity_from_feedback, verify
+
+    cfg = _cfg(args)
+    rig = build_live_rig(cfg, args.arm, args.vacuum, Path(args.calib), need_arm_model=False, use_cnn=False)
+    try:
+        rig.ctl.correction = None
+        start = _puck_start(args, rig)
+        print(f"Put one {rig.geom.robot_color.name.lower()} checker at {np.round(start, 1)} (my bar), hands off, and press enter.")
+        input()
+        observe = puck_observer(rig, start)
+        grid = _puck_grid(rig, args.spacing)
+        cands = _puck_grid(rig, args.spacing / 2)
+        print(f"{len(grid)} grid points plus {args.extra} extra; this takes a while.")
+        t0 = time.time()
+        probe = None
+        if args.probe:
+            x0, y0, x1, y1 = rig.geom.field_bounds()
+            probe = np.array([[x, y, 0.0] for x in np.linspace(x0 + 40, x1 - 40, 4) for y in np.linspace(y0 + 40, y1 - 40, 3)])
+        model, run = calibrate(rig.ctl, observe, grid, candidates=cands, extra=args.extra,
+                               vacuum=rig.vacuum if args.probe else None, probe_points=probe)
+        out = Path(args.calib)
+        model.save(out / "arm_model.json")
+        np.savez(out / "arm_run.npz", commanded=np.array(run.commanded), observed=np.array(run.observed))
+        print(f"fitted on {len(run.commanded)} placements in {time.time() - t0:.0f} s -> {out / 'arm_model.json'}")
+        rng = np.random.default_rng()
+        x0, y0, x1, y1 = rig.geom.field_bounds()
+        z = calibration_z(rig.geom, rig.manip)
+        check = np.column_stack([rng.uniform(x0 + 25, x1 - 25, 6), rng.uniform(y0 + 25, y1 - 25, 6), np.full(6, z)])
+        v = verify(rig.ctl, model, observe, check)
+        print(f"check on 6 fresh points: median {np.median(v.errors):.2f} mm, worst {v.worst:.2f} mm")
+        if args.gravity:
+            g = fit_gravity_from_feedback(rig.ctl, grid[:: max(1, len(grid) // 20)])
+            (out / "gravity.json").write_text(json.dumps(g.to_dict()))
+            print(f"sag model saved -> {out / 'gravity.json'}")
+        rig.ctl.park()
+        return 0
+    finally:
+        rig.close()
+
+
+def rig_check(args: argparse.Namespace) -> int:
+    from ..calibration.fit import ErrorModel
+    from ..calibration.procedure import verify
+
+    cfg = _cfg(args)
+    rig = build_live_rig(cfg, args.arm, args.vacuum, Path(args.calib), use_cnn=False)
+    try:
+        model = ErrorModel.load(Path(args.calib) / "arm_model.json")
+        print("Put the calibration checker on my bar and press enter.")
+        input()
+        observe = puck_observer(rig, _puck_start(args, rig))
+        rng = np.random.default_rng()
+        x0, y0, x1, y1 = rig.geom.field_bounds()
+        z = calibration_z(rig.geom, rig.manip)
+        pts = np.column_stack([rng.uniform(x0 + 25, x1 - 25, args.points), rng.uniform(y0 + 25, y1 - 25, args.points),
+                               np.full(args.points, z)])
+        v = verify(rig.ctl, model, observe, pts, tol=args.tol)
+        print(f"median {np.median(v.errors):.2f} mm, worst {v.worst:.2f} mm ({'fine' if v.ok else 'recalibrate: rig arm'})")
+        rig.ctl.park()
+        return 0 if v.ok else 1
+    finally:
+        rig.close()
+
+
+def rig_park(args: argparse.Namespace) -> int:
+    cfg = _cfg(args)
+    rig = build_live_rig(cfg, args.arm, args.vacuum, Path(args.calib), camera=False, need_arm_model=False)
+    try:
+        rig.ctl.park()
+        rig.vacuum.release()
+        return 0
+    finally:
+        rig.close()
+
+
+# ---------------------------------------------------------------------- play
+def rig_play(args: argparse.Namespace) -> int:
+    from ..arm.controller import SafetyPause
+    from ..engine import make_engine
+    from ..manager.fsm import GameManager, ManagerConfig, NeedHelp
+    from ..manager.interaction import QueueInteraction
+    from ..play.players import EnginePlayer
+    from ..records.log import MatchLog
+    from ..ui.commentary import ClaudeCommentary, Commentator
+    from ..ui.server import SideScreen
+    from ..ui.speech import Speaker
+
+    cfg = _cfg(args)
+    try:
+        rig = build_live_rig(cfg, args.arm, args.vacuum, Path(args.calib), use_cnn=not args.no_cnn)
+    except RigSetupError as e:
+        print(e)
+        return 1
+    io = QueueInteraction()
+    ui = SideScreen(io, host=args.host, port=args.port).start()
+    rig.ctl.paused = lambda: io.paused
+    # A hand over the board holds the arm; after a minute of that I give up and ask.
+    rig.ctl.pause_timeout = 60.0
+    print(f"side screen: http://{socket.gethostname()}:{ui.port}/  (or http://localhost:{ui.port}/ here)")
+    listeners = [ui.publish, _console]
+    speaker = None
+    if args.tts != "none":
+        speaker = Speaker(args.tts)
+        listeners.append(speaker.listener)
+
+    def questions(event: str, payload: dict) -> None:
+        # Spoken lines reach the listeners through the manager; questions only come this way.
+        if event == "ask":
+            for fn in listeners:
+                fn(event, payload)
+
+    io.sink = questions
+    robot = EnginePlayer(make_engine(args.engine), name="robot")
+    prior = _engine_or_fallback(args.prior)
+    rc = rig.geom.robot_color
+    log = MatchLog(length=args.length, white_name="robot" if rc.name == "WHITE" else args.name,
+                   black_name=args.name if rc.name == "WHITE" else "robot")
+    mgr = GameManager(rig.table, rig.perception, robot, io, ManagerConfig(robot_color=rc, frame_interval=0.15),
+                      prior_engine=prior, listeners=listeners, log=log)
+    llm = None
+    if args.llm:
+        try:
+            llm = ClaudeCommentary()
+        except Exception as e:  # no package or no credentials: plain commentary it is
+            print(f"commentary without Claude: {e}")
+    Commentator(prior, llm=llm).attach(mgr)
+    voice = None
+    if args.voice_model:
+        from ..ui.speech import VoiceListener
+
+        voice = VoiceListener(io, args.voice_model).start()
+    code = 0
+    try:
+        mgr.play_match(args.length, max_games=args.games)
+    except KeyboardInterrupt:
+        print("\nStopping.")
+    except (NeedHelp, SafetyPause) as e:
+        print(f"stopped: {e}")
+        code = 1
+    finally:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        stem = time.strftime("%Y%m%d-%H%M%S")
+        if log.games:
+            log.save(out, stem)
+        mgr.save_telemetry(out / f"{stem}-turns.jsonl")
+        try:
+            rig.ctl.park()
+        except Exception:
+            pass
+        rig.close()
+        if voice:
+            voice.stop()
+        if speaker:
+            speaker.close()
+        ui.stop()
+    return code
+
+
+def _console(event: str, payload: dict) -> None:
+    if event in ("say", "comment", "ask", "help") and payload.get("text"):
+        print(f"  {'robot' if event != 'ask' else 'robot asks'}: {payload['text']}")
+
+
+def _engine_or_fallback(spec: str):
+    from ..engine import make_engine
+
+    try:
+        return make_engine(spec)
+    except Exception as e:
+        print(f"{spec} unavailable ({e}); using the heuristic engine for reading moves")
+        return make_engine("heuristic")
