@@ -19,8 +19,8 @@ robot's bear-off tray, and the patch where you put your own borne-off checkers.
 
 | Part | What it's for |
 |---|---|
-| `dice_tower` | The arm drops a die in the top; it hits two baffles and a sloping floor and comes out into the tray. Nobody can say the robot placed its dice. |
-| `dice_tray` | Walled, felt-lined, 120 mm square inside. The camera reads the dice here and the arm picks them up from here. |
+| `dice_tower` | The arm drops a die in the top; it hits three baffles and a sloping floor and comes out into the tray. Nobody can say the robot placed its dice. |
+| `dice_tray` | Walled, lined with black felt, 120 mm square inside. The camera reads the dice here and the arm picks them up from here. The felt is dark because the dice reader looks for each die as a bright square on a dark floor, then reads the dark pips inside it: white dice with black pips on black felt. |
 | `bearoff_tray` | One spot for each of the robot's 15 borne-off checkers, so they never stack and the camera can count them. |
 | `dice_cradle` | Two pockets at known places. The arm calibration visits them, because a die face leaves the cup only a couple of millimetres of slack. |
 | `cup_mount` | Holds the spring-loaded suction cup on the gripper's fixed jaw. |

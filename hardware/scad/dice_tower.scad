@@ -1,11 +1,12 @@
 // The dice tower. The arm drops each die into the funnel at `tower_mouth`; it falls
-// onto a baffle, off it onto a second one on the other side, onto a sloping floor,
-// and out through the front into the dice tray. Two hits and a slide is plenty to
-// make a roll random, and nobody can say the robot placed its dice.
+// onto a baffle, off it onto one on the other side, onto a third, then onto a
+// sloping floor and out through the front into the dice tray. Three hits and a slide
+// make a roll as random as a cup, and nobody can say the robot placed its dice.
 //
-// It prints upright in one piece without supports: every overhang inside is 45
-// degrees or less, and the exit is a 70 mm bridge. The base has a flange so I can
-// screw it down; a 190 mm tower that the arm brushes past should not wobble.
+// It prints upright in one piece without supports: the baffles' tops slope at 30
+// degrees and their undersides run back to the wall at 45, and the exit is a 70 mm
+// bridge. The base has a flange so I can screw it down; a 190 mm tower that the arm
+// brushes past should not wobble.
 
 include <common.scad>
 
@@ -38,6 +39,14 @@ module across(points) {
     translate([0, y1, 0]) rotate([90, 0, 0]) linear_extrude(inside_y) polygon(points);
 }
 
+// A baffle on one wall: top sloping down and away from the wall at 30 degrees,
+// underside back to the wall at 45 so it prints without support.
+module baffle(left, top_z, reach = 42) {
+    w = left ? x0 : x1;
+    d = left ? reach : -reach;
+    across([[w, top_z], [w + d, top_z - reach * tan(30)], [w, top_z - reach * tan(30) - reach]]);
+}
+
 module dice_tower() {
     difference() {
         union() {
@@ -66,13 +75,14 @@ module dice_tower() {
     // sloping floor: solid underneath, so it prints and nothing gets stuck below it
     translate([x0, 0, 0]) rotate([90, 0, 90]) linear_extrude(inside_x)
         polygon([[y0, base], [y1, base], [y1, 0], [y0, floor_back]]);
-    // upper baffle, on the left wall: top face at 45 degrees, underside 45 degrees back
-    // to the wall so it prints without support
-    across([[x0, 130], [x1 - 28, 130 - (inside_x - 28)], [x0, 130 - 2 * (inside_x - 28)]]);
-    // lower baffle, on the right wall: solid down to the floor. Its top runs parallel
-    // to the upper baffle's underside, 29 mm apart square to both, so a die sliding
-    // down it can't wedge.
-    across([[x1, 75], [x0 + 32, 75 - (inside_x - 32)], [x0 + 32, base], [x1, base]]);
+    // Three baffles, alternating sides, each covering 42 of the 70 mm so a die always
+    // hits one and always has a 28 mm gap to fall through past it. Nowhere are two
+    // baffles closer than 28 mm (a 19 mm die's diagonal is 27), so a tumbling die
+    // can't wedge between them.
+    baffle(left = true, top_z = 136);
+    baffle(left = false, top_z = 81);
+    // the last one is solid down to the floor, so nothing gets stuck under it
+    across([[x0, 29], [x0 + 38, 29 - 38 * tan(30)], [x0 + 38, base], [x0, base]]);
 }
 
 dice_tower();
