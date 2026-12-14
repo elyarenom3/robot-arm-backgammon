@@ -110,7 +110,7 @@ def _phases(robot: list[dict]) -> dict[str, list[float]]:
     for t in robot:
         for k, v in (t.get("phases") or {}).items():
             out.setdefault(k, []).append(float(v))
-    order = ["cube", "roll", "think", "look", "move", "check"]
+    order = ["cube", "roll", "read", "think", "look", "move", "check"]
     return {k: out[k] for k in sorted(out, key=lambda k: order.index(k) if k in order else len(order))}
 
 

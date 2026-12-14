@@ -104,8 +104,8 @@ class TurnStats:
     place_errors: list[float | None] = field(default_factory=list)  # mm off its target, seen with the arm parked
     transfer_seconds: list[float] = field(default_factory=list)
     helps: int = 0  # times a person had to step in during this turn
-    # Where a turn of mine went, in seconds: cube, roll (dice read too), think, look,
-    # move (every transfer), check (the arm parked, the board looked over).
+    # Where a turn of mine went, in seconds: cube, roll (the arm), read (the dice),
+    # think, look, move (every transfer), check (the arm parked, the board looked over).
     phases: dict[str, float] = field(default_factory=dict)
 
 
@@ -268,7 +268,8 @@ class GameManager:
         self.dice_xy = [d.xy for d in r.dice]
         return self.dice_xy
 
-    def robot_roll(self) -> tuple[int, int]:
+    def robot_roll(self, stats: TurnStats | None = None) -> tuple[int, int]:
+        stats = stats or TurnStats("robot")  # the opening's rolls aren't anyone's turn
         for _attempt in range(self.cfg.dice_retries):
             if len(self.dice_xy) != 2:
                 self.locate_dice()
@@ -277,11 +278,13 @@ class GameManager:
                 self.locate_dice()
                 continue
             self.emit("robot_rolling")
-            n = self.table.robot_roll(list(self.dice_xy))
-            if n < 2:
-                self.ask_for_help("I couldn't get hold of a die. Could you drop both down the tower for me and press done?")
+            with _timed(stats, "roll"):
+                n = self.table.robot_roll(list(self.dice_xy))
+                if n < 2:
+                    self.ask_for_help("I couldn't get hold of a die. Could you drop both down the tower for me and press done?")
             try:
-                return self.read_dice("robot")
+                with _timed(stats, "read"):
+                    return self.read_dice("robot")
             except _Cocked:
                 self.say("One of them is cocked. Rolling again.")
                 if self.turns:
@@ -329,8 +332,7 @@ class GameManager:
                     stats.seconds = time.time() - t0
                     return
             self.phase = Phase.ROBOT_ROLL
-            with _timed(stats, "roll"):
-                d = self.robot_roll()
+            d = self.robot_roll(stats)
             g.roll(*d)
             self.emit("roll", by="robot", dice=list(d))
         stats.dice = tuple(g.dice)
