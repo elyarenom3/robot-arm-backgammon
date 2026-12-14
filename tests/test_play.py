@@ -114,3 +114,12 @@ def test_a_finished_match_game_is_scored_from_its_starting_score():
     assert game.start == ((0, 0), False, False)
     score_game(game, Spy(), Color.BLACK)
     assert seen and all(c.my_score == 0 and c.opp_score == 0 for c in seen)
+
+
+def test_wilson_interval():
+    from robotgammon.eval.stats import wilson_ci
+
+    p, lo, hi = wilson_ci(40, 50)
+    assert p == pytest.approx(0.8) and lo == pytest.approx(0.670, abs=2e-3) and hi == pytest.approx(0.888, abs=2e-3)
+    assert wilson_ci(50, 50)[1] > 0.9 and wilson_ci(50, 50)[2] == pytest.approx(1.0)
+    assert wilson_ci(0, 50)[1] == pytest.approx(0.0)

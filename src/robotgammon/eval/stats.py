@@ -42,3 +42,15 @@ def chi_square_dice(rolls: Sequence[int]) -> tuple[float, float]:
 
         p = 0.5 * (1 - erf(z / sqrt(2)))
     return chi2, p
+
+
+def wilson_ci(successes: int, n: int, z: float = 1.96) -> tuple[float, float, float]:
+    """Success rate and its Wilson score interval (95% by default). Better behaved than
+    the plain +-1.96 sigma at 50 trials and rates near 0 or 1."""
+    if n == 0:
+        return float("nan"), float("nan"), float("nan")
+    p = successes / n
+    d = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / d
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return p, max(0.0, centre - half), min(1.0, centre + half)
