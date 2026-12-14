@@ -79,6 +79,53 @@ def test_net_engine_ranks_all_plays_at_0_and_1_ply(tmp_path):
         assert 0 <= eng.evaluate(Position.initial()).win <= 1
 
 
+def _gpu():
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return "mps"
+    return None
+
+
+def test_net_engine_on_a_gpu_matches_the_cpu():
+    # The exact training run died at its first evaluation because the engine built
+    # index tensors on the CPU while the net sat on the GPU. Games that end on the
+    # move and 1-ply replies that end the game go down separate branches, so I hit both.
+    device = _gpu()
+    if device is None:
+        pytest.skip("no GPU here")
+    import copy
+
+    import torch
+
+    from robotgammon.core import Position
+    from robotgammon.core.sampling import random_positions
+    from robotgammon.td.agent import NetEngine
+    from robotgammon.td.net import ProbNet
+
+    torch.manual_seed(0)
+    net = ProbNet((32,))
+    me = [0] * 25
+    me[0] = me[1] = 1
+    opp = [0] * 25
+    opp[20] = 5
+    finishing = Position(tuple(me), tuple(opp))
+    me = [0] * 25
+    me[5] = 2
+    opp = [0] * 25
+    opp[0] = 1
+    they_can_finish = Position(tuple(me), tuple(opp))
+    for plies in (0, 1):
+        cpu = NetEngine(copy.deepcopy(net), plies=plies, top_k=4)
+        gpu = NetEngine(copy.deepcopy(net), plies=plies, top_k=4, device=device)
+        for pos in random_positions(3, seed=5) + [Position.initial(), finishing, they_can_finish]:
+            a, b = cpu.rank_plays(pos, (2, 1)), gpu.rank_plays(pos, (2, 1))
+            assert [m.play.result for m in a][:3] == [m.play.result for m in b][:3]
+            assert a[0].equity == pytest.approx(b[0].equity, abs=1e-4)
+
+
 def test_epsilon_is_the_share_of_random_decisions(monkeypatch):
     import robotgammon.td.trainer as trainer_mod
     from robotgammon.td.trainer import TrainConfig, Trainer

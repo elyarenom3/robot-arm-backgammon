@@ -49,13 +49,13 @@ class NetEngine(Engine):
     def _on_roll(self, rows: np.ndarray) -> torch.Tensor:
         """Probabilities for the player on roll in each row."""
         if len(rows) == 0:
-            return torch.empty((0, 5))
+            return torch.empty((0, 5), device=self.device)
         p = self.net(encode_rows_torch(torch.from_numpy(rows), self.device))
         if self.bearoff is not None:
             for i, r in enumerate(rows):
                 me, opp = tuple(int(x) for x in r[:25]), tuple(int(x) for x in r[25:])
                 if self.bearoff.covers(me) and self.bearoff.covers(opp):
-                    p[i] = torch.tensor(self.bearoff.race_probabilities(me, opp).as_tuple())
+                    p[i] = torch.tensor(self.bearoff.race_probabilities(me, opp).as_tuple(), device=self.device)
         return p
 
     @torch.no_grad()
@@ -65,36 +65,41 @@ class NetEngine(Engine):
         pts = outcome_of(rows)
         done = pts > 0
         if (~done).any():
-            out[torch.from_numpy(np.nonzero(~done)[0])] = flip(self._on_roll(swap_rows(rows[~done])))
+            out[self._idx(np.nonzero(~done)[0])] = flip(self._on_roll(swap_rows(rows[~done])))
         if done.any():
-            out[torch.from_numpy(np.nonzero(done)[0])] = terminal_probs(torch.from_numpy(pts[done]))
+            out[self._idx(np.nonzero(done)[0])] = terminal_probs(torch.from_numpy(pts[done]).to(self.device))
         return out
+
+    def _idx(self, a: np.ndarray) -> torch.Tensor:
+        # Index tensors have to live where the net does, or a GPU (mps, cuda) run
+        # falls over the first time it indexes with one built from numpy.
+        return torch.from_numpy(a).to(self.device)
 
     @torch.no_grad()
     def _one_ply(self, after_rows: np.ndarray) -> torch.Tensor:
         """Mover's probabilities after averaging over the opponent's replies."""
-        out = torch.empty((len(after_rows), 5))
+        out = torch.empty((len(after_rows), 5), device=self.device)
         pts = outcome_of(after_rows)
         live = np.nonzero(pts == 0)[0]
         if len(pts) and (pts > 0).any():
             done = np.nonzero(pts > 0)[0]
-            out[torch.from_numpy(done)] = terminal_probs(torch.from_numpy(pts[done]))
+            out[self._idx(done)] = terminal_probs(torch.from_numpy(pts[done]).to(self.device))
         if len(live) == 0:
             return out
         opp_starts = swap_rows(after_rows[live])
         m = batch_all_rolls(opp_starts, self._buf, self._ridx, self._owner)
         replies = self._after(self._buf[:m])  # opponent's view
-        eq = equity(replies).numpy()
+        eq = equity(replies).cpu().numpy()
         group = self._owner[:m] * 21 + self._ridx[:m]
         order = np.lexsort((-eq, group))
         first = np.ones(m, bool)
         first[1:] = group[order][1:] != group[order][:-1]
         best = np.full(len(live) * 21, 0, np.int64)
         best[group[order][first]] = order[first]
-        best_p = replies[torch.from_numpy(best)].reshape(len(live), 21, 5)
-        w = torch.from_numpy(ROLL_WEIGHTS.astype(np.float32))
+        best_p = replies[self._idx(best)].reshape(len(live), 21, 5)
+        w = torch.from_numpy(ROLL_WEIGHTS.astype(np.float32)).to(self.device)
         opp_p = (best_p * w[None, :, None]).sum(1)
-        out[torch.from_numpy(live)] = flip(opp_p)
+        out[self._idx(live)] = flip(opp_p)
         return out
 
     # ------------------------------------------------------------------ Engine API
