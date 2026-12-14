@@ -170,12 +170,19 @@ gnubg 3-ply, and lower is better. World-class humans are around 3 to 4):
 | gnubg 3-ply (what the robot plays) | 6.5 | (the reference) | +0.02 (-0.12 to +0.15), 300 games |
 | gnubg 2-ply | 23 | 0.2 | +0.01 (-0.07 to +0.08) |
 | gnubg 1-ply | 310 | 0.7 | +0.01 (-0.07 to +0.08) |
+| wildbg | 600 | 3.4 | -0.04 (-0.12 to +0.03) |
 | my TD net | 1940 | 10.9 | -0.25 (-0.33 to -0.17) |
 | my heuristic player | 2570 | 20.8 | -1.14 (-1.21 to -1.06) |
 
 gnubg's higher plies don't measurably beat its own 0-ply over 1000 games. Its 0-ply
-is already very good, and the gap is smaller than the noise. My net is a long way
-behind. I haven't got wildbg running yet (it wants Rust), so it isn't in the table.
+is already very good, and the gap is smaller than the noise. wildbg is level with it
+too, which surprised me less once I'd built it with its real nets. The ones in its main
+repo are small placeholders, and with those it plays at PR 15
+([docker/wildbg.Dockerfile](docker/wildbg.Dockerfile) builds it properly). My net is a
+long way behind all of them.
+
+Both engines also referee my move generator. On 100,000 random positions with random
+dice, mine lists exactly the same legal moves as gnubg and as wildbg, every time.
 
 **The hands, and the whole game.** In a simulated 1-point match the arm made 62
 checker moves: every pick worked first time, and they landed 1.0 mm off on average,
