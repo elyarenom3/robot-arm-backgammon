@@ -60,7 +60,8 @@ def duel(
             white, black = (pa, pb) if a_color is Color.WHITE else (pb, pa)
             dice = ScriptedDice(rolls, fallback_seed=rng.getrandbits(32))
             if length == 0:
-                match = MatchState(length=0, jacoby=True, use_cube=use_cube)
+                # Jacoby only makes sense with a cube; cubeless games count gammons fully.
+                match = MatchState(length=0, jacoby=use_cube, use_cube=use_cube)
                 g = play_game(match, white, black, dice)
                 pts = g.points if g.winner is a_color else -g.points
                 res.gammons += int(g.result is not None and int(g.result) >= 2)
