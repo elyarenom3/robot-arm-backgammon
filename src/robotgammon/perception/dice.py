@@ -68,12 +68,14 @@ class DiceReader:
         self._pats = self._patterns()
         self.cam = cam
 
-    # The seven places a pip can be, in units of the pip spacing.
-    SITES = np.array([(-1, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (1, 1)], float)
+    # The nine places a pip can be, in units of the pip spacing. A face crop comes out
+    # in any of four quarter turns, so the 6 can show its pips as columns or as rows,
+    # and the rows use the (0, +-1) sites.
+    SITES = np.array([(x, y) for y in (-1, 0, 1) for x in (-1, 0, 1)], float)
 
     @staticmethod
     def _patterns() -> list[tuple[int, np.ndarray]]:
-        """(value, which of the 7 sites have a pip) for every value and both 90-degree
+        """(value, which of the 9 sites have a pip) for every value and both 90-degree
         orientations (2, 3 and 6 look different turned a quarter)."""
         out = []
         for v, layout in PIP_LAYOUT.items():
@@ -81,8 +83,6 @@ class DiceReader:
             for k in range(4):
                 c, s_ = round(np.cos(k * np.pi / 2)), round(np.sin(k * np.pi / 2))
                 rot = {(int(c * x - s_ * y), int(s_ * x + c * y)) for x, y in layout}
-                if any(p not in {tuple(map(int, q)) for q in DiceReader.SITES} for p in rot):
-                    continue  # the 6 turned 90 degrees uses sites (0, +-1), which a 6 never has
                 mask = np.array([tuple(map(int, q)) in rot for q in DiceReader.SITES])
                 key = tuple(mask)
                 if key not in seen:
@@ -104,8 +104,7 @@ class DiceReader:
             patch = gray[int(cy - r):int(cy + r + 1), int(cx - r):int(cx + r + 1)]
             dark.append((bright - float(patch.mean())) / max(bright, 1.0))
         dark = np.array(dark)
-        # Sites at (0, +-1) are never pips on a correctly aligned face: if they are dark
-        # the crop is off, which the scores will reflect anyway.
+
         def logsig(x):
             return -np.logaddexp(0, -x)
 
@@ -132,18 +131,23 @@ class DiceReader:
         n, labels, stats, _ = cv2.connectedComponentsWithStats(blobs)
         out = DiceReading()
         face_area = self.side_px**2
+        cands = []  # (blob, top face mask) per die
         for i in range(1, n):
-            if stats[i, cv2.CC_STAT_AREA] < 0.35 * face_area:
+            area = stats[i, cv2.CC_STAT_AREA]
+            if area < 0.35 * face_area:
+                continue
+            if area > self.pair_area * face_area:
+                # Two dice that came to rest against each other. One die, flat or
+                # cocked, never covers more than about 1.5 faces' worth of tray.
+                if area < 2.6 * face_area:
+                    cands.extend(self._split_pair(labels == i, light))
                 continue
             bw, bh = stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]
             if max(bw, bh) > 2.2 * self.side_px:
-                continue  # two dice touching, or not a die at all
+                continue  # not a die at all
             region = labels == i
-            # The top face is the brightest part of the blob; side faces are shaded.
-            vals = light[region]
-            hi = float(np.percentile(vals, 95))
-            top_mask = (region & (light > hi * 0.86)).astype(np.uint8) * 255
-            top_mask = cv2.morphologyEx(top_mask, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+            cands.append((region, self._top_face(region, light)))
+        for region, top_mask in cands:
             cnts, _ = cv2.findContours(top_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             if not cnts:
                 continue
@@ -172,6 +176,90 @@ class DiceReader:
         out.dice.sort(key=lambda d: d.xy[0])
         return out
 
+    @staticmethod
+    def _top_face(region: np.ndarray, light: np.ndarray, close: bool = True) -> np.ndarray:
+        """The top face is the brightest part of a blob; side faces are shaded. Closing
+        fills in the pips."""
+        hi = float(np.percentile(light[region], 95))
+        top = (region & (light > hi * 0.86)).astype(np.uint8) * 255
+        return cv2.morphologyEx(top, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8)) if close else top
+
+    def _split_pair(self, region: np.ndarray, light: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Two touching dice. I know what a top face looks like here (a square of known
+        size, since the view is rectified at die height), so I find one seed per face
+        and fit a square to the bright pixels around it, then cut each face out with
+        its square. Seeds: the distance transform of the bright pixels peaks once in the
+        middle of each face; two faces flush side by side make one 2:1 rectangle with a
+        single ridge instead, and then 2-means on its pixels gives the two halves."""
+        raw = self._top_face(region, light, close=False) > 0
+        top = _fill_holes(self._top_face(region, light))  # pips are holes; they'd pull the peaks down
+        dist = cv2.distanceTransform(top, cv2.DIST_L2, 5)
+        seeds = []
+        for frac in (0.3, 0.36, 0.42):
+            k, lab = cv2.connectedComponents((dist > frac * self.side_px).astype(np.uint8))
+            if k == 3:
+                seeds = [lab == 1, lab == 2]
+                break
+        if not seeds:
+            first = _two_means(top > 0)
+            if first is None:
+                return []
+            seeds = [first, (top > 0) & ~first]
+        kernel = np.ones((15, 15), np.uint8)
+        faces = []
+        for seed in seeds:
+            ys, xs = np.nonzero(seed)
+            sq = self._fit_square(top, (xs.mean(), ys.mean()))
+            inside = cv2.dilate(sq, np.ones((5, 5), np.uint8)) > 0
+            faces.append(_fill_holes(cv2.morphologyEx((raw & inside).astype(np.uint8), cv2.MORPH_CLOSE, kernel)) > 0)
+        faces[1] &= ~faces[0]
+        near = [cv2.distanceTransform((~f).astype(np.uint8), cv2.DIST_L2, 5) for f in faces]
+        blob0 = region & (near[0] <= near[1])
+        out = []
+        for f, blob in ((faces[0], blob0), (faces[1], region & ~blob0)):
+            if f.sum() > 0.3 * self.side_px**2:
+                out.append((blob, f.astype(np.uint8) * 255))
+        return out
+
+    def _fit_square(self, filled: np.ndarray, centre) -> np.ndarray:
+        """Mask of the die-face-sized square that best covers `filled` near `centre`:
+        for each angle, rotate the neighbourhood and box-filter it (+1 inside, -1
+        outside), so the best centre at that angle is the filter's peak."""
+        side = int(round(self.side_px))
+        h, w = filled.shape
+        cx, cy = float(centre[0]), float(centre[1])
+        x0, x1 = max(0, int(cx - 1.5 * side)), min(w, int(cx + 1.5 * side))
+        y0, y1 = max(0, int(cy - 1.5 * side)), min(h, int(cy + 1.5 * side))
+        crop = (filled[y0:y1, x0:x1] > 0).astype(np.float32) * 2 - 1
+        c = (cx - x0, cy - y0)
+        r = int(0.4 * side)
+        best = (-np.inf, 0.0, c)
+
+        def search(deg):
+            nonlocal best
+            m = cv2.getRotationMatrix2D(c, deg, 1.0)
+            rot = cv2.warpAffine(crop, m, (crop.shape[1], crop.shape[0]), flags=cv2.INTER_NEAREST, borderValue=-1)
+            score = cv2.boxFilter(rot, -1, (side, side), normalize=False, borderType=cv2.BORDER_CONSTANT)
+            u0, v0 = int(c[0]) - r, int(c[1]) - r
+            win = score[max(0, v0):v0 + 2 * r + 1, max(0, u0):u0 + 2 * r + 1]
+            if win.size == 0:
+                return
+            j = int(np.argmax(win))
+            if win.flat[j] > best[0]:
+                v, u = divmod(j, win.shape[1])
+                p = cv2.invertAffineTransform(m) @ np.array([u + max(0, u0), v + max(0, v0), 1.0])
+                best = (float(win.flat[j]), deg, (float(p[0]), float(p[1])))
+
+        for deg in np.arange(0.0, 90.0, 5.0):
+            search(deg)
+        for deg in best[1] + np.arange(-4.0, 5.0, 1.0):
+            search(deg)
+        _, deg, (u, v) = best
+        box = cv2.boxPoints(((u + x0, v + y0), (side, side), deg))  # RotatedRect turns clockwise
+        mask = np.zeros((h, w), np.uint8)
+        cv2.fillConvexPoly(mask, box.astype(np.int32), 255)
+        return mask
+
     def _compare_flat(self, region: np.ndarray, top_xy, yaw: float) -> tuple[float, float]:
         """Render-and-compare: project a die lying flat with its top face where I see
         it, and compare its silhouette (top plus the side faces parallax shows) with the
@@ -198,6 +286,7 @@ class DiceReader:
     # about 10% of flat dice flagged, 17% of cocked ones missed). The threshold leans
     # towards flagging because a needless reroll costs seconds and a misread costs a game.
     # The CNN in perception.learned does much better when its weights are available.
+    pair_area = 1.65  # blobs bigger than this many top faces are two dice touching
     cocked_coef = (30.16, -7.35, 0.93, -2.49)  # aspect-1, 1-short, silhouette, bias
     cocked_threshold = 0.3
     flat_brightness: float | None = None
@@ -206,3 +295,33 @@ class DiceReader:
         a, b, c, bias = self.cocked_coef
         z = a * (d.aspect - 1) + b * (1 - d.short) + c * d.silhouette + bias
         return float(1 / (1 + np.exp(-z)))
+
+
+def _two_means(mask: np.ndarray) -> np.ndarray | None:
+    """Split a mask's pixels in two by 2-means, started from the halves along its long
+    axis (deterministic, unlike cv2.kmeans' random starts). Returns the first half."""
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 10:
+        return None
+    pts = np.column_stack([xs, ys]).astype(np.float64)
+    c = pts.mean(0)
+    _, vecs = np.linalg.eigh(np.cov((pts - c).T))
+    side = (pts - c) @ vecs[:, -1] > 0
+    for _ in range(15):
+        if side.all() or not side.any():
+            return None
+        c0, c1 = pts[~side].mean(0), pts[side].mean(0)
+        new = np.linalg.norm(pts - c1, axis=1) < np.linalg.norm(pts - c0, axis=1)
+        if (new == side).all():
+            break
+        side = new
+    first = np.zeros_like(mask)
+    first[ys[~side], xs[~side]] = True
+    return first
+
+
+def _fill_holes(mask: np.ndarray) -> np.ndarray:
+    out = np.zeros(mask.shape, np.uint8)
+    cnts, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(out, cnts, -1, 255, -1)
+    return out

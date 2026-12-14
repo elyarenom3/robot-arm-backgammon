@@ -163,6 +163,54 @@ def test_dice_and_cube_readers(scene):
     assert wrong == 0 and right >= 8
 
 
+def _die(xy, yaw, value):
+    return {"value": int(value), "pos": np.array([xy[0], xy[1], 0.0]), "yaw": float(yaw), "cocked": False, "uid": 0}
+
+
+def test_template_reader_knows_a_six_both_ways_round(scene):
+    from robotgammon.perception.dice import DiceReader
+
+    rig, r, _ = scene
+    reader = DiceReader(rig.geom, r.cam)
+    rig.world.set_position([0] * 25, [0] * 25)
+    snap = rig.world.snapshot()
+    rng = np.random.default_rng(2)
+    for yaw in np.linspace(0, np.pi / 2, 7):
+        snap["dice"] = [_die((100.0, -140.0), yaw, 6)]
+        got = reader.read(r.render(snap, rng=rng)).dice
+        assert len(got) == 1 and got[0].value == 6 and not got[0].cocked, yaw
+
+
+def test_touching_dice_are_split_and_read(scene):
+    """Dice that come to rest against each other make one blob; it has to come back
+    as two dice, read right, or (at worst) as a reroll, never as a wrong roll."""
+    from robotgammon.perception.dice import DiceReader
+
+    rig, r, _ = scene
+    reader = DiceReader(rig.geom, r.cam)
+    rig.world.set_position([0] * 25, [0] * 25)
+    snap = rig.world.snapshot()
+    rng = np.random.default_rng(7)
+    s = float(rig.geom.fixtures["die_size"])
+    right = flagged = 0
+    for yaw_a, yaw_b, gap, (va, vb) in [(0.0, 0.0, 0.3, (6, 2)), (0.785, 0.785, 0.3, (5, 6)), (0.3, 1.1, 2.0, (3, 4)),
+                                        (0.2, 0.2, 0.5, (1, 6)), (1.0, 0.4, 3.0, (6, 6)), (0.6, 0.0, 4.0, (2, 5))]:
+        half = s / 2 * (abs(np.cos(yaw_a)) + abs(np.sin(yaw_a)))
+        half_b = s / 2 * (abs(np.cos(yaw_b)) + abs(np.sin(yaw_b)))
+        a = (85.0, -140.0)
+        b = (a[0] + half + half_b + gap, -140.0)
+        snap["dice"] = [_die(a, yaw_a, va), _die(b, yaw_b, vb)]
+        got = reader.read(r.render(snap, rng=rng)).dice
+        assert len(got) == 2
+        if any(d.cocked for d in got):
+            flagged += 1
+            continue
+        assert [d.value for d in got] == [va, vb]
+        assert max(np.hypot(d.xy[0] - t[0], d.xy[1] - t[1]) for d, t in zip(got, (a, b))) < 1.5
+        right += 1
+    assert right >= 5
+
+
 def test_dice_cnn_reads_flat_and_flags_cocked(scene):
     pytest.importorskip("torch")
     from robotgammon.perception.learned import DiceCNNReader
