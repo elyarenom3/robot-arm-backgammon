@@ -34,6 +34,35 @@ def _move_text(dice: tuple[int, int], submoves) -> str:
     return f"{dice[0]}{dice[1]}: {steps}".rstrip() + " "
 
 
+def _rows(actions) -> list[list[str]]:
+    """Each row holds one White entry (left) and one Black entry (right)."""
+    rows: list[list[str]] = []
+    cur: list[str] = ["", ""]
+    pending: dict[Color, tuple[int, int]] = {}
+    for a in actions:
+        if a.kind is ActionKind.ROLL:
+            pending[a.color] = a.dice
+            continue
+        if a.kind is ActionKind.MOVE:
+            text = _move_text(a.dice or pending.get(a.color, (0, 0)), a.play.submoves)
+        elif a.kind is ActionKind.DOUBLE:
+            text = f" Doubles => {a.value}"
+        elif a.kind is ActionKind.TAKE:
+            text = " Takes"
+        elif a.kind is ActionKind.DROP:
+            text = " Drops"
+        else:
+            continue
+        col = 0 if a.color is Color.WHITE else 1
+        if cur[col] or (col == 0 and cur[1]):
+            rows.append(cur)
+            cur = ["", ""]
+        cur[col] = text
+    if cur != ["", ""]:
+        rows.append(cur)
+    return rows
+
+
 def write_mat(log: MatchLog) -> str:
     lines: list[str] = [f'; [EventDate "{log.date:%Y.%m.%d}"]', ""]
     lines.append(f" {log.length} point match" if log.length > 0 else " 0 point match")
@@ -44,32 +73,7 @@ def write_mat(log: MatchLog) -> str:
         left = f" {log.white_name} : {entry.score_before[0]}"
         lines.append(left.ljust(32) + f"{log.black_name} : {entry.score_before[1]}")
 
-        # Each row holds one White entry (left) and one Black entry (right).
-        rows: list[list[str]] = []
-        cur: list[str] = ["", ""]
-        pending: dict[Color, tuple[int, int]] = {}
-
-        def put(color: Color, text: str) -> None:
-            nonlocal cur
-            col = 0 if color is Color.WHITE else 1
-            if cur[col] or (col == 0 and cur[1]):
-                rows.append(cur)
-                cur = ["", ""]
-            cur[col] = text
-
-        for a in g.actions:
-            if a.kind is ActionKind.ROLL:
-                pending[a.color] = a.dice
-            elif a.kind is ActionKind.MOVE:
-                put(a.color, _move_text(a.dice or pending.get(a.color, (0, 0)), a.play.submoves))
-            elif a.kind is ActionKind.DOUBLE:
-                put(a.color, f" Doubles => {a.value}")
-            elif a.kind is ActionKind.TAKE:
-                put(a.color, " Takes")
-            elif a.kind is ActionKind.DROP:
-                put(a.color, " Drops")
-        if cur != ["", ""]:
-            rows.append(cur)
+        rows = _rows(g.actions)
 
         tail = ""
         if g.winner is not None:
