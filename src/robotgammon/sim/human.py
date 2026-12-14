@@ -109,6 +109,12 @@ class SimHuman:
 
     # ------------------------------------------------------------------ one frame
     def _turn_key(self, g: Game):
+        # Following the game from another process (the ROS simulator), I see a fresh
+        # copy of it every few frames, so the copy's identity means nothing; the mirror
+        # then tells me which turn it is.
+        key = getattr(self.manager, "turn_key", None)
+        if key is not None:
+            return key
         return id(g), sum(1 for a in g.actions if a.kind is ActionKind.MOVE)
 
     def _is_my_roll(self) -> bool:

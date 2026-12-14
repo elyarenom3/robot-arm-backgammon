@@ -118,3 +118,26 @@ def test_game_ends_with_gammon():
     g.play("1/off")
     assert g.is_over and g.winner is Color.WHITE
     assert g.result in (GameResult.GAMMON, GameResult.BACKGAMMON)
+
+
+def test_game_snapshot_round_trip():
+    import json
+
+    from robotgammon.core.snapshot import game_from_dict, game_to_dict
+    from robotgammon.engine.simple import HeuristicEngine
+    from robotgammon.play.players import EnginePlayer, RandomDice
+
+    g = Game(match=MatchState(length=5, score=[2, 3]))
+    dice = RandomDice(seed=4)
+    g.opening_roll(*dice.roll()) or g.opening_roll(5, 3)
+    player = EnginePlayer(HeuristicEngine())
+    for _ in range(9):
+        g.play(player.choose_play(g))
+        g.roll(*dice.roll())
+    g.cube.value, g.cube.owner = 2, Color.BLACK
+    d = json.loads(json.dumps(game_to_dict(g, phase="human_move")))
+    back = game_from_dict(d)
+    assert (back.white, back.black, back.turn, back.dice) == (g.white, g.black, g.turn, g.dice)
+    assert (back.cube.value, back.cube.owner, back.match.score, back.match.length) == (2, Color.BLACK, [2, 3], 5)
+    assert [p.submoves for p in back.legal_plays()] == [p.submoves for p in g.legal_plays()]
+    assert d["phase"] == "human_move" and d["moves"] == 9
