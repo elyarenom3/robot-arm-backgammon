@@ -27,7 +27,7 @@ from pathlib import Path
 
 import rclpy
 from geometry_msgs.msg import Point, TransformStamped
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from robotgammon_interfaces.msg import BoardState, DiceReading
@@ -345,7 +345,12 @@ def _engine(spec: str, log):
 def main(args=None):
     rclpy.init(args=args)
     node = GameNode()
-    executor = MultiThreadedExecutor(num_threads=4)
+    # One thread is plenty: every callback just stores a message or publishes one, and
+    # the game's blocking waits happen on its own thread. I had a four-thread executor
+    # here, and with all the callbacks in the node's default (mutually exclusive) group
+    # it spun flat out rebuilding its wait set whenever a callback was queued, which
+    # took the CPU, and the GIL, away from the game thread and slowed the arm down.
+    executor = SingleThreadedExecutor()
     executor.add_node(node)
     worker = threading.Thread(target=node.run, name="game", daemon=True)
     worker.start()

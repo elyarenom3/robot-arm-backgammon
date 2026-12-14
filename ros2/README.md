@@ -107,15 +107,28 @@ so you can start your own).
   camera_info round trips, and that the URDF's forward kinematics agree with the
   firmware's to within a micron.
 - The whole graph has been run end to end in the container on the simulator, robot
-  against simulated human, over the topics above. The last full game: 44 turns, 42
-  checkers moved by the arm, 23 minutes (the simulated arm runs at the real arm's 30 Hz
-  over the topics, so that's about real time), every one of the human's 22 moves read
-  right first time, no checker needing a second go, and nobody asked for help. The run
-  before it got stuck once: the arm stopped for "something in the way" that was the arm
-  itself, because the camera sees it a little behind where it was told to be. It now
-  masks out its recent path rather than just its last command, and if something does
-  stay in its way it asks instead of giving up. `robotgammon report runs/ros-sim`
-  prints the full numbers for a run.
+  against simulated human, over the topics above. There the simulated arm moves three
+  times as fast as the real one (`speedup:=3`) and the rendered camera runs at 8 fps.
+  The last full game: 44 turns in 13.5 minutes, 42 checkers moved by the arm, every one
+  picked up first time and landing 0.8 mm off on average, all 22 of the human's moves
+  read right first time, and nobody asked for help. A robot turn took 31 s on average
+  and 46 s at worst. Even with the arm at triple speed, that's only level with the
+  plain simulator at real speed. I haven't pinned down all of the difference yet. My
+  best guess is the waits: before every switch of the vacuum I wait for the arm to
+  confirm it has applied every setpoint, and that confirmation comes with its
+  feedback, 15 times a second (and in the simulator, between rendering frames).
+  `robotgammon report runs/ros-sim` prints the full numbers for a run.
+- Getting there found a few things. The game node used to run a four-thread executor,
+  and since all its callbacks were in the node's default group, which runs one at a
+  time, it spun flat out rebuilding its wait set whenever one was queued. That took
+  CPU (and the GIL) away from the game itself: a game with the same seed took 19
+  minutes, with robot turns of 46 s on average and 94 s at worst. It's single-threaded
+  now and uses 27% of a core instead of 66%. Before that, the arm would stop for "something in
+  the way" that was the arm itself, because the camera sees it a little behind where
+  it was told to be, and because the picture it compared against had been taken with
+  the arm hovering over the dice tray. It now masks out its recent path, keeps the old
+  picture under the arm when it takes a new one, and parks after rolling. If something
+  does stay in its way, it asks instead of giving up.
 - **Not tested on hardware yet**: `roarm_driver` against a real arm, `v4l2_camera`
   with the real camera, and the voice node with a real microphone. The code under
   them (serial protocol, camera calibration, speech) is the same code the CLI uses,
