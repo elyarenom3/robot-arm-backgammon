@@ -32,7 +32,7 @@ robotgammon = "robotgammon.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-robotgammon = ["ui/static/*", "data/*.json"]
+robotgammon = ["ui/static/*", "data/*.json", "data/*.pt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

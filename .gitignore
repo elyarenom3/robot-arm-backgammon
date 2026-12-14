@@ -19,6 +19,7 @@ checkpoints/
 datasets/
 calibration_data/
 *.pt
+!src/robotgammon/data/dice_cnn.pt
 *.onnx
 *.npz
 !tests/data/*.npz

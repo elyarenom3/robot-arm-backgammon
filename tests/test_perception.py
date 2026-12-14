@@ -163,6 +163,38 @@ def test_dice_and_cube_readers(scene):
     assert wrong == 0 and right >= 8
 
 
+def test_dice_cnn_reads_flat_and_flags_cocked(scene):
+    pytest.importorskip("torch")
+    from robotgammon.perception.learned import DiceCNNReader
+    from robotgammon.perception.render import RenderStyle
+
+    rig, r, per = scene
+    cnn = DiceCNNReader.load(per.dice_reader)
+    if cnn is None:
+        pytest.skip("no trained dice model in the package")
+    w = rig.world
+    w.set_position(INITIAL_SIDE, INITIAL_SIDE)
+    w.set_dice([1, 1])
+    rng = np.random.default_rng(31)
+    flat_right = flat_wrong = cocked_caught = cocked_total = 0
+    for i in range(16):
+        w.human_roll()
+        for j, d in enumerate(w.dice):
+            d.cocked = i % 4 == 3 and j == 0
+        img = r.render(w.snapshot(), RenderStyle.randomize(rng), rng)
+        reading = cnn.read(img)
+        if i % 4 == 3:
+            cocked_total += 1
+            cocked_caught += reading.any_cocked
+            continue
+        truth = [d.value for d in sorted(w.dice, key=lambda d: d.pos[0])]
+        if reading.ok:
+            flat_right += reading.values == truth
+            flat_wrong += reading.values != truth
+    assert flat_wrong == 0 and flat_right >= 10
+    assert cocked_caught >= cocked_total - 1
+
+
 def test_hand_watcher_blocks_paths_near_a_hand(scene):
     rig, r, per = scene
     w = rig.world
