@@ -18,17 +18,29 @@ board:
 arm_mount:
   base_xy: [242.0, -70.0]  # centred on the bar line, 70 mm outside the near edge
   shoulder_height: 176.0   # 126 mm shoulder pivot + my 50 mm riser
+  # Where I lowered the cup until it touched the board to measure that height (arm frame:
+  # mm forward, mm left). The arm's sag there is already in the number, so the sag model
+  # leaves it out. null if shoulder_height was measured with a ruler.
+  touch_xy: [250.0, 0.0]
   yaw_deg: 90.0            # firmware +x points along board +y
   park: [242.0, -40.0, 120.0]  # out of the overhead camera's view of the field
 
 tool:
-  # Suction tool: offset of the cup tip from the wrist pitch axis, with the tool
-  # pointing straight down (firmware pitch = pi/2). I measured mine; the firmware's own
+  # The suction cup, on the outer face of the gripper's fixed jaw. Where its lip is from
+  # the wrist pitch axis with the tool pointing straight down: `down` below the axis,
+  # `radial` towards the base (so minus is away from it). scripts/measure_tool.py measures
+  # mine into configs/local.yaml; these are what the drawings say. The firmware's own
   # gripper tip is (radial 13.69, down 171.67).
-  radial: 13.69
-  down: 186.0
-  cup_diameter: 15.0       # bellows cup; seals on a checker and on a 19 mm die face
-  compliance: 12.0         # spring-loaded plunger travel
+  down: 190.0
+  radial: 0.0
+  # Wrist roll while the cup works. At 0 the jaws open sideways and the cup is off to one
+  # side of the arm's plane, where the kinematics can't aim it. A quarter turn puts it in
+  # the plane, on the far side of the gripper, where it also reaches furthest.
+  roll_deg: 90.0
+  cup_lean_deg: 0.0        # if the cup is mounted leaning outwards from the gripper's axis: by how much
+  cup_diameter: 10.0       # bellows cup; seals on a checker and on a 19 mm die face
+  compliance: 4.0          # how far the bellows squash from just touching to flat
+  gripper_hold: 3.14       # jaw angle while the cup works (3.14 = shut)
   preferred_pitch_deg: 90.0
   min_pitch_deg: 30.0      # tilt the tool down to this for the far row (90 = straight down)
   max_pitch_deg: 110.0     # lean back past vertical for points right next to the base
@@ -36,8 +48,17 @@ tool:
 heights:
   transit: 60.0            # z_safe above the board: clears 3-high stacks plus the cup
   approach: 15.0           # slow down below this
-  pick_press: 3.0          # aim this far below the checker's top so the plunger compresses
-  place_clearance: 2.0     # release this far above contact
+  pick_press: 2.0          # aim this far below the checker's top: half the bellows' travel
+  # Let go this far above where the checker will rest. The folds pull a held checker up by
+  # about their travel, so half of that below contact still drops it from a couple of mm.
+  place_clearance: -2.0
+
+vacuum:
+  # Pump and 3-way valve on the arm's 12 V lamp socket, or on a relay. They can't tell me
+  # whether the cup has sealed, so I give them fixed times and check with the camera.
+  duty: 255                # power on the lamp socket, 0 to 255
+  grip_wait: 0.3           # seconds from switching on to lifting: the pump pulls the tube down
+  release_wait: 0.25       # seconds from switching off to moving away: the valve lets the air in
 
 fixtures:
   bar_slots: 5             # per colour, on the bar, robot's checkers nearest the robot

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,11 +28,14 @@ class RigConfig:
 
     @staticmethod
     def load(path: str | Path | None = None, override: str | Path | None = None) -> RigConfig:
+        """configs/rig.yaml with my own measurements (configs/local.yaml) on top.
+
+        ROBOTGAMMON_LOCAL=0 leaves local.yaml out unless it's asked for by name: the
+        tests run against the rig in the repo, whatever I've measured on mine."""
         p = Path(path) if path else DEFAULT_PATH
         data = yaml.safe_load(p.read_text())
-        # I keep machine-specific bits (serial port, camera ids) in configs/local.yaml.
         local = Path(override) if override else p.parent / "local.yaml"
-        if local.exists():
+        if local.exists() and (override or os.environ.get("ROBOTGAMMON_LOCAL", "1") != "0"):
             data = _merge(data, yaml.safe_load(local.read_text()) or {})
         return RigConfig(data)
 

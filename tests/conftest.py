@@ -1,6 +1,11 @@
 import importlib.util
+import os
 
 import pytest
+
+# The tests are about the rig in the repo, not whatever I've measured into configs/local.yaml
+# (tests/test_settings.py looks at that one).
+os.environ["ROBOTGAMMON_LOCAL"] = "0"
 
 
 def has_module(name: str) -> bool:
