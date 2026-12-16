@@ -17,8 +17,8 @@ interfaces the CLI's drivers implement.
 ```
               /roarm/cmd (ToolPose)                       /camera/image_raw
   ┌────────────┐  ◄──────────────────  ┌──────────────┐  ◄───────────────────  ┌──────────────────┐
-  │roarm_driver│  ──────────────────►  │     game     │  ◄─────────────────── │ v4l2_camera (or  │
-  │ or sim_rig │  /roarm/feedback      │ GameManager, │  /camera/camera_info  │ sim_rig)         │
+  │roarm_driver│  ──────────────────►  │     game     │  ◄─────────────────── │ overhead_camera  │
+  │ or sim_rig │  /roarm/feedback      │ GameManager, │  /camera/camera_info  │ (or sim_rig)     │
   └────────────┘  /joint_states        │ perception,  │                       └──────────────────┘
      ▲  /vacuum/set, /vacuum/pressure  │ calibration  │
      └──────────────────────────────── │              │ ──► /robotgammon/events  (GameEvent)
@@ -33,7 +33,8 @@ interfaces the CLI's drivers implement.
 
 | Node | What it is |
 |---|---|
-| `roarm_driver` | The RoArm-M3 over USB serial or Wi-Fi, plus the vacuum. Tool-pose commands in; feedback, `/joint_states` and vacuum pressure out; hold/torque/home services. No planning, no backgammon. |
+| `roarm_driver` | The RoArm-M3 over USB serial or Wi-Fi, plus the suction: the pump and valve on the arm's own lamp socket, or on a relay. Tool-pose commands in; feedback, `/joint_states` and vacuum pressure (if there's a sensor, which my cup hasn't) out; hold/torque/home services. No planning, no backgammon. |
+| `overhead_camera` | The USB camera or phone, opened exactly as the CLI opens it. It refuses to start if the picture isn't the size the lens was measured at, because that puts everything a few millimetres out without any other sign. |
 | `sim_rig` | Stands in for `roarm_driver` *and* the camera: the simulated arm (with its sag and friction), the physical world, rendered camera frames, and a simulated human who follows the game over the topics, rolls, moves and answers questions. |
 | `game` | The brain. Locates the board from the corner markers, loads the arm calibration, plays the match, and publishes everything it decides. |
 | `side_screen` | The web page next to the board, as its own node (so it can run on a tablet's host, a laptop, wherever). |
@@ -77,28 +78,43 @@ On Ubuntu 24.04 with ROS 2 Jazzy:
 
 ```bash
 pip install --break-system-packages -e '.[vision,arm,engine]'   # the robotgammon package itself
-sudo apt install ros-jazzy-v4l2-camera ros-jazzy-robot-state-publisher
+sudo apt install ros-jazzy-robot-state-publisher
 cd ros2 && colcon build && source install/setup.bash
 ```
 
-Calibrate with the plain CLI first, since that's the same code either way:
+Set up and calibrate with the plain CLI first, since that's the same code either way
+(the [main README](../README.md#running-the-real-thing) has the whole list):
 
 ```bash
+robotgammon rig settings
 robotgammon rig camera --capture 20
-robotgammon rig arm --arm serial:/dev/ttyUSB0
-ros2 run robotgammon_ros camera_info_from_intrinsics      # camera calibration for the camera driver
+robotgammon rig arm
 ```
 
-then
+then, from the same folder:
 
 ```bash
-ros2 launch robotgammon_ros rig.launch.py arm:=serial:/dev/ttyUSB0 \
-    camera_info_url:=file://$PWD/calibration_data/camera_info.yaml
+ros2 launch robotgammon_ros rig.launch.py
 ```
 
-The camera driver in `rig.launch.py` is `v4l2_camera`. Anything that publishes
-`/camera/image_raw` and `/camera/camera_info` will do (`camera:=false` leaves it out
-so you can start your own).
+The nodes read `configs/local.yaml` and `calibration_data/` just as the CLI does, so
+where the cup is, how long the suction takes, which camera and how the arm sags all come
+along without being typed again. What you might want to change:
+
+| Argument | Default | |
+|---|---|---|
+| `arm` | `auto` | finds the arm on USB; or `serial:/dev/ttyUSB0`, or `wifi:192.168.4.1` |
+| `vacuum` | `arm` | the arm's lamp socket; or `relay:/dev/ttyUSB1`, or `serial:PORT` for a controller with a sensor |
+| `device` | the config's | which camera: a number, a path or an address |
+| `fps` | `8.0` | how often a picture is published. One at 2592 x 1944 is 15 MB on a topic, so no more than the game needs |
+| `config` | `configs/local.yaml` | another settings file |
+| `calib_dir` | `calibration_data` | where the CLI left the calibration |
+| `engine`, `length` | `gnubg:3`, `5` | what it plays with, and the length of the match |
+
+To use somebody else's camera driver, `camera:=false` leaves mine out, and anything that
+publishes `/camera/image_raw` and `/camera/camera_info` will do.
+`ros2 run robotgammon_ros camera_info_from_intrinsics` writes my lens calibration as the
+YAML file those drivers read.
 
 ## What's tested, and what isn't
 
@@ -129,10 +145,11 @@ so you can start your own).
   the arm hovering over the dice tray. It now masks out its recent path, keeps the old
   picture under the arm when it takes a new one, and parks after rolling. If something
   does stay in its way, it asks instead of giving up.
-- **Not tested on hardware yet**: `roarm_driver` against a real arm, `v4l2_camera`
-  with the real camera, and the voice node with a real microphone. The code under
-  them (serial protocol, camera calibration, speech) is the same code the CLI uses,
-  but the ROS wiring for those three hasn't touched a real device.
+- **Not tested on hardware yet**: `roarm_driver` against a real arm and
+  pump, `overhead_camera` with a real camera (it has published a video file), and the
+  voice node with a real microphone. The code under them (serial protocol, suction,
+  camera, speech) is the same code the CLI uses, but the ROS wiring for those three
+  hasn't touched a real device.
 - gnubg's Python module only comes as wheels for x86_64 Linux (and macOS and Windows),
   so on an ARM machine, Docker on an Apple Silicon Mac included, the container has none.
   The robot falls back to the heuristic engine there and says so in the log. On an
