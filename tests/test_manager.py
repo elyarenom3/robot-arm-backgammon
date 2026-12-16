@@ -5,6 +5,7 @@ the camera pipeline in the loop is exercised by the slow test at the bottom and 
 `robotgammon sim --perception render`."""
 
 import math
+import time
 
 import numpy as np
 import pytest
@@ -155,6 +156,21 @@ def test_picks_a_checker_riding_one_layer_up(rig):
     assert res.attempts == 1
     assert w.squashed and max(w.squashed) < w.ct  # it did press hard, though
     assert w.find_checker(Slot(Place.POINT, 3, 0, Color.WHITE), Color.WHITE) is top
+
+
+def test_drawing_the_picture_isnt_charged_to_the_robots_turn(rig):
+    mgr, human, table, rig = make_sim_session(seed=0, perception="oracle", rig=rig)
+
+    class Slow:
+        def render(self, *a):
+            time.sleep(0.2)
+            return "picture"
+
+    table.renderer = Slow()
+    t0 = mgr.clock()
+    assert table.capture() == "picture"
+    rig.arm.wait(3.0)
+    assert mgr.clock() - t0 == pytest.approx(3.0, abs=0.1)
 
 
 @pytest.mark.slow

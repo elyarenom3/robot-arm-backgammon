@@ -41,8 +41,16 @@ class SimTable(Table):
         self.style = style
         self.rng = np.random.default_rng(seed)
         self.frames = 0
+        self.drawing = 0.0  # seconds spent making pictures, which a real camera doesn't cost me
 
     def capture(self):
+        t0 = time.time()
+        try:
+            return self._capture()
+        finally:
+            self.drawing += time.time() - t0
+
+    def _capture(self):
         self.frames += 1
         if self.human is not None:
             self.human.step()
@@ -220,8 +228,9 @@ def make_sim_session(seed: int = 0, robot_engine=None, human_engine=None, percep
                    black_name="human" if robot_color is Color.WHITE else "robot")
     mgr = GameManager(table, per, robot, io, cfg, prior_engine=prior_engine, log=log)
     # Turns take what the computing takes plus what the real arm would: the simulated
-    # arm keeps its own clock at the real one's speed instead of sleeping.
-    mgr.clock = lambda: time.time() + rig.arm.clock
+    # arm keeps its own clock at the real one's speed instead of sleeping. Drawing the
+    # camera's pictures isn't the robot's computing, so that comes off.
+    mgr.clock = lambda: time.time() - table.drawing + rig.arm.clock
     mgr.started = mgr.clock()
     human.attach(mgr)
     rig.world.set_position(_initial(), _initial(), sloppiness=1.0)
