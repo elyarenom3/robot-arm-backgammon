@@ -5,28 +5,94 @@ Everything the robot plugs into, and how the suction side is put together.
 ## What goes into the computer
 
 ```
-                 USB                          USB
-  RoArm-M3  ----------------+       +------------------  Arduino Nano (vacuum)
-  (or its Wi-Fi AP,         |       |
-   192.168.4.1)             v       v
+                 USB
+  RoArm-M3  ----------------+
+  (or its Wi-Fi AP,         |
+   192.168.4.1)             v
                          +-------------+    USB
-                         |  computer   | <-------------  overhead camera, 1080p
+                         |  computer   | <-------------  overhead camera
                          +-------------+
                            |         |
               speaker  <---+         +--->  side screen (any browser on the same network)
 ```
 
-On Linux the arm usually turns up as `/dev/ttyUSB0` and the Nano as `/dev/ttyUSB1`, but
-the order depends on which one enumerates first. If they swap, `robotgammon rig arm`
-will complain that the arm isn't answering. A udev rule that names them by serial
-number fixes that for good. On a Mac they're `/dev/cu.usbserial-*` or
-`/dev/cu.wchusbserial-*` (clone Nanos have a CH340).
+That's all of it: the pump and the valve plug into the arm. With a USB relay or the
+sensor box (both further down) there's one more USB cable.
 
-The arm has its own 12 V supply (the one that came with it). I keep the pump and
-valve on a separate 12 V adapter (2 A is plenty), so that a pump starting up never
-browns out the servo bus in the middle of a move.
+On Linux the arm usually turns up as `/dev/ttyUSB0`, on a Mac as `/dev/cu.usbserial-*`.
+Its board has two USB-C sockets and only one of them talks. `--arm auto` tries them all
+and takes the one that answers; `--arm serial:/dev/ttyUSB0` says which one. Only one
+program at a time can have it.
 
-## The vacuum controller
+## The pump and the valve
+
+Both run off the arm's 12 V lamp socket, side by side, so one switch does both:
+
+```
+  arm's lamp socket                +--------+
+  (JST PH 2.0, 12 V)      +---- +  |  PUMP  |  - ----+
+                          |        +--------+        |
+        +  ---------------+                          +---------------  -
+                          |        +--------+        |
+                          +-----   | VALVE  |   -----+
+                                   +--------+  (either way round)
+```
+
+`{"T":114,"led":255}` switches it on and `{"T":114,"led":0}` off. Find out with a meter
+which pin is + before you solder anything, and which of the pump's nozzles sucks before
+you plumb it.
+
+- Under 0.4 A for the pump and 0.2 A for the valve is about what a small lamp takes, but
+  the socket shares the arm's supply, and a supply that sags restarts the arm in the
+  middle of a move. `python scripts/suction_test.py cycles 30` switches it thirty times
+  and watches for that. If it struggles, `--duty 200` is a little gentler (then set
+  `vacuum.duty: 200`).
+- The socket stays the way it was left, so every program of mine switches it off when it
+  starts and when it stops.
+
+**If the socket can't cope:** a USB relay with its own 12 V supply, so the arm's board
+does no work at all.
+
+```
+  12 V supply +  ----- relay COM   relay NO ----+---- +  PUMP  - ----+
+                                                |                    |
+                                                +------  VALVE  -----+
+                                                                     |
+  12 V supply -  ----------------------------------------------------+
+```
+
+Put a diode across the pump and one across the valve, striped end to +, or the spark
+when the relay opens will eat its contacts. Then use `--vacuum relay:PORT` with the `rig`
+commands and `--relay PORT` with the scripts.
+
+## The air side
+
+```
+   cup (10 mm bellows)
+    |
+    |  silicone tube up the arm, a loose loop at the wrist, elbow, shoulder and base
+    |
+  valve, the opening that's always connected
+    |-- the opening it joins when it's ON   -------- pump, the nozzle that sucks
+    +-- the opening it joins when it's OFF  -------- nothing: open to the room
+```
+
+- On: the pump pulls on the cup. It needs about 0.3 s to empty the tube before the cup
+  holds (`vacuum.grip_wait`).
+- Off: the valve lets the room in and the checker drops at once
+  (`vacuum.release_wait`, 0.25 s). Without the valve it would hang there for a good while,
+  because the pump holds its vacuum when it stops.
+- Blow through the valve with it off and on to find out which opening is which. They
+  aren't always labelled.
+- Nothing in here can feel whether the cup has sealed. So after every checker the camera
+  looks whether it arrived, and an empty pick goes again, a little deeper.
+
+## The version with a sensor
+
+Optional. An Arduino Nano between the computer and the pump, with a pressure sensor in the
+line, knows straight away whether the cup has hold of something. It saves a second or two
+on a failed pick, and it lets `rig arm --probe` find the board's height by itself. Use it
+with `--vacuum serial:/dev/ttyUSB1`.
 
 Pins match [firmware/vacuum/vacuum.ino](firmware/vacuum/vacuum.ino).
 
@@ -66,35 +132,10 @@ A few things that matter more than they look:
 - The firmware switches the pump off by itself if the computer goes quiet for 20 s
   with the pump running, so a crash on the computer can't leave it cooking.
 
-## The air side
-
-```
-   cup (15 mm bellows, spring plunger)
-    |
-    |  soft silicone tube up the arm, slack at the base, elbow and wrist
-    |
-    +-----< tee >-----+--------- pump inlet        (pump outlet vents to the room)
-                      |
-                      +--< tee >-- sensor port
-                             |
-                             +---- valve (normally closed; open = line to the air)
-```
-
-- Gripping: valve closed, pump on. The sensor reads about −40 kPa once the cup seals on
-  a checker and stays near zero if it missed, which is how the robot knows straight
-  away whether it picked something up (anything below −20 kPa counts as sealed).
-- Dropping: pump off, valve open for 150 ms, valve closed. Small diaphragm pumps have a
-  check valve inside, so without the vent the checker just hangs there.
-- The tee for the sensor goes as close to the cup as the tubing allows. The further away
-  it is, the more a tiny leak at the cup gets hidden by the volume of the tube.
-- Route the tube so the base can turn its whole range and the wrist can roll without
-  pulling on it. Mine is tied to the arm every 50 mm or so with a loop left at each joint.
-
-## The cheap version
-
-If you don't want to build the controller: put the pump on the arm's own 12 V switched
-output (the one the firmware drives with `{"T":114,"led":0..255}`) and run with
-`--vacuum arm`. Check that output's current rating against your pump first. There's no
-valve, so drill a 0.5 mm bleed hole in the line near the cup so checkers let go, and
-there's no sensor, so the robot can only tell whether it picked something up by looking.
-It works, it's just slower and a bit more hopeful.
+The air side gets a tee for the sensor, as close to the cup as the tubing allows: the
+further away it is, the more a tiny leak at the cup gets hidden by the volume of the tube.
+Here the valve hangs off the line on its own tee, and it works the other way round:
+switched on, it opens the line to the room, for 150 ms when the arm lets go. The sensor
+reads about −40 kPa once the cup seals on a checker and stays near zero if it missed;
+anything below −20 kPa counts as sealed. The Nano resets every time its port opens, so the
+first command takes two seconds.
