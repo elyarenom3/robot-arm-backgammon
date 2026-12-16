@@ -13,6 +13,14 @@ those numbers and check them against each other in the tests.
 The firmware solves IK for *its* gripper tip. My suction cup sits somewhere else, so
 `firmware_target` shifts my desired cup position into the point the firmware should
 aim its virtual tip at for the same wrist pose.
+
+The wrist roll. The gripper's tip is on the roll axis, which runs 13.69 mm to the base's
+side of the pitch axis (tool pointing down), so the firmware can ignore the roll. My cup
+isn't on that axis: it's on the outer face of the fixed jaw, and at roll 0 the jaws
+open sideways, so there it would sit about 16 mm to one side of the arm's plane, where
+nothing in here can aim it. A quarter turn of the wrist brings it into the plane, on the
+far side of the gripper from the base (where it also reaches further). That's the roll I
+work at (tool.roll_deg), and ToolModel describes the cup at that roll only.
 """
 
 from __future__ import annotations

@@ -15,6 +15,8 @@ from .protocol import (
     Feedback,
     cmd_feedback,
     cmd_home,
+    cmd_jaw,
+    cmd_joints,
     cmd_pid,
     cmd_reset_pid,
     cmd_torque,
@@ -39,7 +41,12 @@ class ArmDriver(abc.ABC):
         """Joint position gains (1 base .. 6 gripper)."""
 
     def torque(self, on: bool) -> None:  # noqa: B027 - optional
-        """Motors on or off."""
+        """Motors on (holding wherever the arm is now) or off. The real arm folds itself
+        back to its resting pose before it goes limp; I return once it has."""
+
+    def jaw(self, rad: float) -> None:
+        """Move the jaw and nothing else."""
+        self.gripper = rad
 
     def home(self) -> None:  # noqa: B027 - optional
         """Go to the power-on pose."""
@@ -80,8 +87,37 @@ class RoArmM3(ArmDriver):
     def reset_pid(self) -> None:
         self.t.send(cmd_reset_pid())
 
+    def jaw(self, rad: float) -> None:
+        self.gripper = rad
+        self.t.send(cmd_jaw(rad))
+
     def torque(self, on: bool) -> None:
-        self.t.send(cmd_torque(on))
+        if on:
+            # The servos still have the goals from before they went limp, and would go
+            # straight back to them. So first I make "here" the goal, slowly.
+            j = self.feedback().joints
+            self.t.send(cmd_joints(*j, spd=200, acc=5))
+            time.sleep(0.2)
+            self.t.send(cmd_torque(True))
+            return
+        self.t.send(cmd_torque(False))
+        self._wait_until_still()
+
+    def _wait_until_still(self, timeout: float = 30.0, still_for: float = 0.6) -> None:
+        """Until the arm answers again and has stopped moving."""
+        deadline = time.monotonic() + timeout
+        last, since = None, time.monotonic()
+        while time.monotonic() < deadline:
+            try:
+                j = self.feedback().joints
+            except TimeoutError:
+                last = None
+                continue
+            if last is None or max(abs(a - b) for a, b in zip(j, last)) > 0.01:
+                last, since = j, time.monotonic()
+            elif time.monotonic() - since >= still_for:
+                return
+            time.sleep(0.1)
 
     def home(self) -> None:
         self.t.send(cmd_home())

@@ -92,7 +92,12 @@ class ArmController:
     # Called when something has blocked my path for pause_timeout. True means the human
     # says carry on (the callback has dealt with whatever it was); anything else stops me.
     on_blocked: Callable[[], bool] | None = None
-    roll: float = 0.0
+    roll: float = 0.0  # where the wrist roll should be (the cup works at tool_roll)
+    tool_roll: float = 0.0
+    roll_rate: float = 2.0  # rad/s: a quarter turn of the gripper shouldn't be a whip
+    # How far the cup leans outwards from the gripper's own axis, as it's mounted.
+    cup_lean: float = 0.0
+    jaw_hold: float = 3.14  # jaw angle while the cup works
     current: np.ndarray | None = None  # board x, y, z, pitch of the last command
     # Board xyz of my recent commands, newest last, plus where the arm really was after a
     # hold. The camera sees the arm a little behind its commands (frame latency, and the
@@ -104,22 +109,34 @@ class ArmController:
     # Called after every command with (board x, y, z, pitch) and the gripper (None: as
     # it was). The game recorder listens here.
     on_send: list = field(default_factory=list)
+    _roll_now: float | None = None  # the wrist roll I last sent (or read, after a sync)
 
     @staticmethod
     def from_config(cfg: RigConfig, driver: ArmDriver, mount=None, **kw) -> ArmController:
         t = cfg["tool"]
         kin = ArmKinematics(ToolModel(float(t["down"]), float(t["radial"])))
+        lean = float(t.get("cup_lean_deg", 0.0))
+        roll = math.radians(float(t.get("roll_deg", 0.0)))
+        # Every command carries a jaw angle. This is the one that keeps the jaw out of
+        # the cup's way without its servo pushing against something all game.
+        driver.gripper = float(t.get("gripper_hold", driver.gripper))
+        kw.setdefault("jaw_hold", driver.gripper)
         lim = MotionLimits(v_max=float(cfg.get("safety.max_speed", 150.0)),
                            v_descend=float(cfg.get("safety.descend_speed", 20.0)))
         park = cfg.get("arm_mount.park", [242.0, -40.0, 120.0])
         return ArmController(
             driver=driver, mount=mount or MountTransform.from_config(cfg), kin=kin, limits=lim,
             z_safe=float(cfg.get("heights.transit", 60.0)),
-            preferred_pitch=math.radians(float(t.get("preferred_pitch_deg", 90.0))),
+            preferred_pitch=math.radians(float(t.get("preferred_pitch_deg", 90.0)) - lean),
             min_pitch=math.radians(float(t.get("min_pitch_deg", 30.0))),
             max_pitch=math.radians(float(t.get("max_pitch_deg", 110.0))),
-            park_point=tuple(park), **kw,
+            park_point=tuple(park), **{"roll": roll, "tool_roll": roll, "cup_lean": math.radians(lean), **kw},
         )
+
+    def cup_tilt(self, pitch: float) -> float:
+        """How far from straight down the cup itself points at this gripper pitch
+        (radians, negative = leaning out, away from the base)."""
+        return pitch + self.cup_lean - math.pi / 2
 
     # ------------------------------------------------------------------ single commands
     def _arm_point(self, p: np.ndarray) -> np.ndarray:
@@ -128,17 +145,28 @@ class ArmController:
             q = q + self.correction(q)
         return self.mount.board_to_arm(q)
 
+    def _lifted_z(self, a, pitch: float) -> float:
+        """The height I really command to get the tip to arm point a: the sag comes on top."""
+        return self.gravity.compensate(self.kin, a[0], a[1], a[2], pitch) if self.gravity else float(a[2])
+
+    def _reachable(self, a, pitch: float, margin: float = 0.0) -> bool:
+        """Can the arm take the command for arm-frame point a at this pitch? Near full
+        stretch the few mm added for the sag can be what puts it out of reach, and the
+        firmware does nothing sensible with a point it can't solve."""
+        return self.kin.reachable(a[0], a[1], a[2], pitch, margin) and (
+            self.gravity is None or self.kin.reachable(a[0], a[1], self._lifted_z(a, pitch), pitch, margin))
+
     def pitch_for(self, p) -> float:
         a = self._arm_point(np.asarray(p, float))
-        pitch = self.kin.choose_pitch(a[0], a[1], a[2], self.preferred_pitch, self.min_pitch, maximum=self.max_pitch)
-        if pitch is None:
-            raise Unreachable(f"board point {tuple(np.round(p[:3], 1))} is out of reach")
-        return pitch
+        for pitch in pitch_candidates(self.preferred_pitch, self.min_pitch, self.max_pitch):
+            if self._reachable(a, pitch, margin=0.05):
+                return pitch
+        raise Unreachable(f"board point {tuple(np.round(p[:3], 1))} is out of reach")
 
     def _approach_ok(self, t: np.ndarray, pitch: float, margin: float) -> bool:
         for q in (t, t + [0.0, 0.0, self.approach_style.hover]):
             a = self._arm_point(q)
-            j = self.kin.ik(a[0], a[1], a[2], pitch)
+            j = self.kin.ik(a[0], a[1], self._lifted_z(a, pitch), pitch)
             if j is None or not self.kin.within_limits(j, margin) or j["elbow"] < self.approach_style.min_elbow:
                 return False
         try:
@@ -176,7 +204,7 @@ class ArmController:
         for k in range(0, 91):
             for cand in (pitch - k * step, pitch + k * step):
                 if self.min_pitch - 1e-9 <= cand <= self.max_pitch + 1e-9 and \
-                        self.kin.reachable(a[0], a[1], a[2], cand, margin):
+                        self._reachable(a, cand, margin):
                     return cand
         return None
 
@@ -184,22 +212,36 @@ class ArmController:
         """Firmware-frame target for board point p at this pitch (correction, mount,
         gravity compensation and tool offset all applied)."""
         a = self._arm_point(np.asarray(p, float))
-        z = self.gravity.compensate(self.kin, a[0], a[1], a[2], pitch) if self.gravity else a[2]
-        return self.kin.firmware_target(a[0], a[1], z, pitch)
+        return self.kin.firmware_target(a[0], a[1], self._lifted_z(a, pitch), pitch)
 
     def send(self, p, pitch: float, gripper: float | None = None, adapt: bool = False) -> None:
         a = self._arm_point(np.asarray(p, float))
-        if not self.kin.reachable(a[0], a[1], a[2], pitch, margin=0.0):
+        if not self._reachable(a, pitch):
             alt = self.nearest_pitch(a, pitch) if adapt else None
             if alt is None:
                 raise Unreachable(f"board point {tuple(np.round(p[:3], 1))} at pitch {math.degrees(pitch):.0f}")
             pitch = alt
         fx, fy, fz = self.firmware_command(p, pitch)
-        self.driver.move_to(fx, fy, fz, pitch, self.roll, gripper)
+        self._stream(fx, fy, fz, pitch, gripper)
         self.current = np.array([p[0], p[1], p[2], pitch], float)
         self.trail.append(self.current[:3].copy())
         for fn in self.on_send:
             fn(self.current, gripper)
+
+    def _stream(self, fx: float, fy: float, fz: float, pitch: float, gripper: float | None = None) -> None:
+        """One target to the driver, with the wrist roll on its way to self.roll at no
+        more than roll_rate. The firmware would otherwise do any change at full speed."""
+        if self._roll_now is None:
+            self._roll_now = self.roll
+        step = self.roll_rate / self.limits.rate_hz
+        self._roll_now += min(step, max(-step, self.roll - self._roll_now))
+        self.driver.move_to(fx, fy, fz, pitch, self._roll_now, gripper)
+
+    def turn_wrist(self) -> None:
+        """Finish turning the wrist to self.roll where I am. After power-on or a spell
+        with the motors off it's somewhere else, and where the cup is depends on it."""
+        while self._roll_now is not None and abs(self.roll - self._roll_now) > 1e-3:
+            self._stream(*self.firmware_command(self.current[:3], float(self.current[3])), float(self.current[3]))
 
     # ------------------------------------------------------------------ joint-space legs
     def approach_joints(self, target, pitch: float) -> tuple[dict, dict]:
@@ -234,7 +276,7 @@ class ArmController:
         for s in lam:
             q = {j: q_from[j] + s * (q_to[j] - q_from[j]) for j in APPROACH_JOINTS}
             fx, fy, fz, fp = FW_KIN.fk(q["base"], q["shoulder"], q["elbow"], q["wrist"])
-            self.driver.move_to(fx, fy, fz, fp, self.roll, None)
+            self._stream(fx, fy, fz, fp)
             self.trail.append(self._board_of_joints(q)[0])
         b, pitch = self._board_of_joints(q_to)
         self.current = np.array([b[0], b[1], b[2], pitch])
@@ -252,6 +294,7 @@ class ArmController:
         tx, ty, tz = self.kin.tool_from_firmware(fb.x, fb.y, fb.z, fb.pitch)
         b = self.mount.arm_to_board([tx, ty, tz])
         self.current = np.array([b[0], b[1], b[2], fb.pitch])
+        self._roll_now = float(fb.joints[4])
         self.trail.append(self.current[:3].copy())
         return self.current
 
@@ -305,6 +348,7 @@ class ArmController:
         pitch that works (fine in transit, never used for the final approach)."""
         if self.current is None:
             self.sync()
+        self.turn_wrist()
         start = self.current
         g_pitch = self.pitch_for(goal) if pitch is None else pitch
         goal4 = np.array([goal[0], goal[1], goal[2], g_pitch], float)
@@ -373,7 +417,7 @@ class ArmController:
 
     def _transit_pitch(self, p, wanted: float) -> float:
         a = self._arm_point(np.asarray(p, float))
-        if self.kin.reachable(a[0], a[1], a[2], wanted, margin=0.03):
+        if self._reachable(a, wanted, margin=0.03):
             return wanted
         alt = self.nearest_pitch(a, wanted, margin=0.03)
         return self.pitch_for(p) if alt is None else alt
