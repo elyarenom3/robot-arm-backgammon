@@ -104,6 +104,7 @@ def test_a_dropped_die_is_found_again_and_rolled_by_suction(rig):
 def test_the_policy_stays_in_its_box_and_under_the_speed_limit(rig, monkeypatch):
     w = rig.world
     _place_dice(w, (100.0, -120.0))
+    rig.ctl.move_to([100.0, -140.0, 60.0])  # over the tray, where the policy takes over
     roller = GatedDiceRoller(rig.manip, Wild(), locate=_locate(w), grasp_timeout=2.0)
     sent = _spy_on_sends(rig, monkeypatch)
     start = len(sent)

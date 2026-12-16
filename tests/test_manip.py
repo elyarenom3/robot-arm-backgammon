@@ -135,7 +135,11 @@ def test_dice_down_the_tower_and_cube(rig):
 
 
 def test_calibrated_rig_heights(rig):
-    assert rig.model is not None and len(rig.run.z_commanded) >= 10
+    """Without a pressure sensor there's nothing to probe with, and the touch-off and the
+    sag fit have to do."""
+    assert rig.model is not None and not rig.run.z_commanded and rig.ctl.gravity is not None
+    probed = build_sim_rig(seed=2, sensor=True)
+    assert len(probed.run.z_commanded) >= 10
 
 
 def test_executor_keeps_the_transfer_it_failed(rig):
@@ -148,7 +152,7 @@ def test_executor_keeps_the_transfer_it_failed(rig):
     class Butterfingers:
         def __init__(self, m):
             self.m = m
-            self.geom = m.geom
+            self.geom, self.h = m.geom, m.h
 
         def pick(self, xy, z):
             return False

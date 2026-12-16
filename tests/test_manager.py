@@ -136,22 +136,24 @@ def test_clear_of_keeps_off_a_crowding_neighbour():
     assert np.linalg.norm(clear_of(slot, [np.array([100.0, 100.0 - cd + 9.0])], cd) - slot) <= 3.0 + 1e-9
 
 
-def test_pick_finds_a_checker_riding_one_layer_up(rig):
+def test_picks_a_checker_riding_one_layer_up(rig):
     from robotgammon.core.position import INITIAL_SIDE
     from robotgammon.sim.world import Checker
 
     w = rig.world
     w.set_position(INITIAL_SIDE, INITIAL_SIDE)
+    w.squashed.clear()
     src = Slot(Place.POINT, 6, 4, Color.WHITE)  # top of the five on my 6-point
     top = w.find_checker(src, Color.WHITE)
     # Someone slid an extra checker under it: it now sits a layer higher than the
-    # game record says.
+    # game record says, and the cup lands on it 11 mm early.
     under = Checker(Color.WHITE, top.pos.copy(), uid=999, thickness=w.ct)
     top.pos = top.pos + np.array([0.0, 0.0, w.ct])
     w.checkers.append(under)
     ex = Executor(rig.manip, lambda slot, color: w.find_checker(slot, color).pos[:2])
     res = ex.run_one(Transfer(Color.WHITE, src, Slot(Place.POINT, 3, 0, Color.WHITE), "move"))
-    assert res.attempts == 2
+    assert res.attempts == 1
+    assert w.squashed and max(w.squashed) < w.ct  # it did press hard, though
     assert w.find_checker(Slot(Place.POINT, 3, 0, Color.WHITE), Color.WHITE) is top
 
 
