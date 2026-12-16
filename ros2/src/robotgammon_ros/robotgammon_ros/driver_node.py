@@ -6,8 +6,9 @@ parts (calibration, motion profiles, the game) live in the `game` node, which ta
 to this one through robotgammon_ros.adapters.
 
 Parameters:
-    arm       serial:/dev/ttyUSB0 | wifi:192.168.4.1 | sim
-    vacuum    serial:/dev/ttyUSB1 | arm | sim
+    arm       auto | serial:/dev/ttyUSB0 | wifi:192.168.4.1 | sim
+    vacuum    arm | relay:/dev/ttyUSB1 | serial:/dev/ttyUSB1 | sim
+    config    extra YAML over configs/rig.yaml ("": configs/local.yaml, if there is one)
     feedback_hz   how often I ask the arm where it is (T:105), default 15
 """
 
@@ -67,6 +68,7 @@ class ArmNode(Node):
         return res
 
     def _on_torque(self, req, res):
+        # Off takes a while: the arm folds itself up first, and I answer once it has.
         self.driver.torque(bool(req.data))
         res.success = True
         return res
@@ -123,14 +125,17 @@ class ArmNode(Node):
 
 class DriverNode(ArmNode):
     def __init__(self):
+        from robotgammon.rig.config import RigConfig
         from robotgammon.rig.live import connect_arm, connect_vacuum
 
         super().__init__("roarm_driver")
-        arm = self.declare_parameter("arm", "serial:/dev/ttyUSB0").value
+        arm = self.declare_parameter("arm", "auto").value
         vac = self.declare_parameter("vacuum", "arm").value
+        cfg = RigConfig.load(override=self.declare_parameter("config", "").value or None)
         hz = float(self.declare_parameter("feedback_hz", 15.0).value)
-        self.transport, driver = connect_arm(arm)
-        self.serve_arm(driver, connect_vacuum(vac, self.transport), hz)
+        self.transport, driver = connect_arm(arm, cfg)
+        driver.gripper = float(cfg["tool"]["gripper_hold"])  # where the jaw stays while the cup works
+        self.serve_arm(driver, connect_vacuum(vac, self.transport, cfg), hz)
         self.get_logger().info(f"arm on {arm}, vacuum on {vac}")
 
     def close(self) -> None:
@@ -142,14 +147,22 @@ class DriverNode(ArmNode):
 
 
 def main(args=None):
+    from robotgammon.rig.config import RigSetupError
+
     rclpy.init(args=args)
-    node = DriverNode()
+    node, code = None, 0
     try:
+        node = DriverNode()
         rclpy.spin(node)
+    except RigSetupError as e:  # no arm on that port, or settings that can't be right
+        print(f"roarm_driver: {e}", flush=True)
+        code = 1
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node.vacuum.release()
-        node.close()
-        node.destroy_node()
+        if node is not None:
+            node.vacuum.release()
+            node.close()
+            node.destroy_node()
         rclpy.try_shutdown()
+    raise SystemExit(code)

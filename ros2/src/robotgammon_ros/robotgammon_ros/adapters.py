@@ -103,7 +103,9 @@ class RosArmDriver(ArmDriver):
         m.header.frame_id = "roarm_base"
         m.x, m.y, m.z = x / MM, y / MM, z / MM
         m.pitch, m.roll = float(pitch), float(roll)
-        m.gripper = math.nan if gripper is None else float(gripper)
+        if gripper is not None:
+            self.gripper = float(gripper)
+        m.gripper = float(self.gripper)
         self.seq += 1
         m.seq = self.seq
         dt = 1.0 / self.rate_hz - (time.monotonic() - self._last_send)
@@ -133,7 +135,8 @@ class RosArmDriver(ArmDriver):
         call(self._hold, Trigger.Request())
 
     def torque(self, on: bool) -> None:
-        call(self._torque, SetBool.Request(data=bool(on)))
+        # The arm folds itself up before it lets go, and the driver answers after that.
+        call(self._torque, SetBool.Request(data=bool(on)), timeout=40.0)
 
     def home(self) -> None:
         call(self._home, Trigger.Request())
@@ -145,7 +148,8 @@ class RosArmDriver(ArmDriver):
 # ---------------------------------------------------------------------- vacuum
 class RosVacuum(Vacuum):
     """vacuum/set (SetBool: on/off, answers whether the cup sealed) and
-    vacuum/pressure (Float32 kPa gauge, NaN when there is no sensor)."""
+    vacuum/pressure (Float32 kPa gauge, NaN when there is no sensor). Without a sensor the
+    cup gets fixed times to grip and let go, from the config (use_config)."""
 
     def __init__(self, node: Node, ns: str = "/vacuum", arm: RosArmDriver | None = None):
         self.arm = arm
@@ -153,6 +157,10 @@ class RosVacuum(Vacuum):
         self._p = _Latest()
         node.create_subscription(Float32, f"{ns}/pressure", self._p.put, 10)
         self._sealed_hint: bool | None = None
+
+    def use_config(self, cfg) -> None:
+        v = cfg.get("vacuum") or {}
+        self.grip_wait, self.release_wait = float(v.get("grip_wait", 0.3)), float(v.get("release_wait", 0.25))
 
     @property
     def has_sensor(self) -> bool:  # type: ignore[override]

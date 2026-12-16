@@ -26,7 +26,7 @@ def generate_launch_description():
     calib = "/tmp/robotgammon_sim"
 
     game = Node(package="robotgammon_ros", executable="game", name="robotgammon_game", output="screen",
-                parameters=[{"calib_dir": calib, "wait_for_calibration": 180.0, "engine": a("engine"),
+                parameters=[{"calib_dir": calib, "config": calib + "/rig.yaml", "wait_for_calibration": 180.0, "engine": a("engine"),
                              "prior": "heuristic", "length": a("length"), "use_cnn": a("use_cnn"),
                              "exit_when_done": True, "out": a("out"), "speedup": a("speedup")}])
     return LaunchDescription([

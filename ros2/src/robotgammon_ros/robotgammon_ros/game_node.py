@@ -12,7 +12,7 @@ It runs the same GameManager, perception, calibration and manipulation code as
 
 and listens on /robotgammon/human (HumanCommand) for buttons, voice and answers.
 
-Parameters: config (extra YAML over configs/rig.yaml), calib_dir, engine, prior,
+Parameters: config (extra YAML over configs/rig.yaml; "" for configs/local.yaml), calib_dir, engine, prior,
 length, games, use_cnn, commentary, llm, frame_interval, wait_for_calibration,
 image_topic, info_topic, out, exit_when_done, state_hz, speedup (simulation only).
 """
@@ -117,10 +117,25 @@ class GameNode(Node):
         from robotgammon.rig.config import RigConfig
         from robotgammon.rig.geometry import BoardGeometry
         from robotgammon.rig.live import LiveRig, attach_camera
+        from robotgammon.rig.settings import check_settings
 
         log = self.get_logger()
+        calib = Path(self.p["calib_dir"])
+        model = calib / "arm_model.json"
+        deadline = time.monotonic() + self.p["wait_for_calibration"]
+        while not model.exists() and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if not model.exists():
+            raise RuntimeError(f"no arm calibration at {model}: run `robotgammon rig arm` first")
+        # After the wait, because the simulator writes its config along with its calibration.
         cfg = RigConfig.load(override=self.p["config"] or None)
+        rep = check_settings(cfg, calib)
+        for line in rep.warnings:
+            log.warn(line)
+        if rep.errors:
+            raise RuntimeError("; ".join(rep.errors))
         geom = self.geom = BoardGeometry(cfg)
+        self.vacuum.use_config(cfg)
         if not self.driver.wait_until_up(30.0):
             raise RuntimeError("no arm: start roarm_driver (or sim_rig)")
         ctl = ArmController.from_config(cfg, self.driver)
@@ -129,13 +144,6 @@ class GameNode(Node):
             lim = ctl.limits
             ctl.limits = type(lim)(lim.v_max * k, lim.a_max * k * k, lim.v_descend * k, lim.rate_hz)
         self.driver.rate_hz = ctl.limits.rate_hz
-        calib = Path(self.p["calib_dir"])
-        model = calib / "arm_model.json"
-        deadline = time.monotonic() + self.p["wait_for_calibration"]
-        while not model.exists() and time.monotonic() < deadline:
-            time.sleep(0.5)
-        if not model.exists():
-            raise RuntimeError(f"no arm calibration at {model}: run `robotgammon rig arm` first")
         ctl.correction = ErrorModel.load(model).correction
         if (calib / "gravity.json").exists():
             ctl.gravity = GravityModel.from_dict(json.loads((calib / "gravity.json").read_text()))

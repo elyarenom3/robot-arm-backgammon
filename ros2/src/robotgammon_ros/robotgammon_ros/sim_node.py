@@ -12,7 +12,8 @@ So the `game` node runs here exactly as it does on the real rig.
 Parameters:
     seed            world and opponent randomness (0)
     fps             camera frame rate (8)
-    calib_dir       where I write the arm calibration the game node loads
+    calib_dir       where I write what the game node loads: the arm calibration, the sag, and
+                    rig.yaml with the board's height as I found it by touching it
     human_engine    how the simulated human plays (heuristic)
     pause_prob      how often the human stops halfway through a move (0.3)
 """
@@ -56,9 +57,13 @@ class SimRigNode(ArmNode):
         pause_prob = float(self.declare_parameter("pause_prob", 0.3).value)
 
         self.get_logger().info("building and calibrating the simulated rig...")
-        self.rig = build_sim_rig(seed=seed)
         calib_dir.mkdir(parents=True, exist_ok=True)
-        self.rig.model.save(calib_dir / "arm_model.json")
+        (calib_dir / "arm_model.json").unlink(missing_ok=True)  # the last run's isn't this arm's
+        self.rig = build_sim_rig(seed=seed)
+        (calib_dir / "gravity.json").write_text(json.dumps(self.rig.ctl.gravity.to_dict()))
+        height = round(float(self.rig.ctl.mount.shoulder_height), 3)
+        (calib_dir / "rig.yaml").write_text(f"arm_mount:\n  shoulder_height: {height}\n")
+        self.rig.model.save(calib_dir / "arm_model.json")  # last: the game waits for this one
         geom, world = self.rig.geom, self.rig.world
         world.set_position(INITIAL_SIDE, INITIAL_SIDE, sloppiness=1.0)
         world.set_dice([3, 5])
