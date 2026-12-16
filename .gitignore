@@ -25,9 +25,12 @@ calibration_data/
 !tests/data/*.npz
 *.mp4
 *.avi
+/cam[0-9].jpg
+/camera_check.jpg
 
 # Local overrides of the rig config (serial ports, camera ids, wifi ip)
 configs/local*.yaml
+configs/local*.yaml.bak
 .env
 
 # Ad-hoc logs from training or sim runs
