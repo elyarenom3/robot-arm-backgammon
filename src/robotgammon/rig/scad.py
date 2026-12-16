@@ -25,7 +25,6 @@ def _v(x) -> str:
 def scad_params(cfg: RigConfig) -> str:
     geom = BoardGeometry(cfg)
     fx = cfg["fixtures"]
-    tool = cfg["tool"]
     mount = cfg["arm_mount"]
     fid = cfg["fiducials"]
     off = fx["bearoff_tray"]
@@ -47,12 +46,6 @@ def scad_params(cfg: RigConfig) -> str:
         ("cube_spots", [fx["cube"][k] for k in ("centre", "robot", "human")], "centre, robot side, human side"),
         ("human_off", fx["human_bearoff_region"], "where the human puts borne-off checkers"),
         ("arm_base", mount["base_xy"], "the arm's base axis"),
-        ("shoulder_height", mount["shoulder_height"], "shoulder pivot above the playing surface"),
-        ("park", mount["park"], "where the arm waits"),
-        ("cup_d", tool["cup_diameter"], "suction cup"),
-        ("cup_travel", tool["compliance"], "spring plunger travel"),
-        ("tool_down", tool["down"], "cup tip below the wrist pitch axis, tool pointing down"),
-        ("tool_radial", tool["radial"], "cup axis ahead of the wrist pitch axis"),
         ("marker_size", fid["marker_size"], "corner ArUco markers, black square"),
         ("markers", markers, "marker centres, ids 0-3"),
     ]
