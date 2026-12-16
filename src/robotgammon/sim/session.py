@@ -284,7 +284,7 @@ def run_sim_session(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     print("building and calibrating the simulated rig...")
-    rig = build_sim_rig(seed=args.seed)
+    rig = build_sim_rig(seed=args.seed, fast=False)  # the speeds in rig.yaml, so the turn times mean something
     ui = None
     total = 0
     for i in range(args.games):

@@ -61,7 +61,10 @@ def build_sim_rig(seed: int = 0, calibrate_arm: bool = True, fast: bool = True, 
                   gravity: bool = True, observe_noise: float = 0.15, p_miss: float = 0.0) -> SimRig:
     """A simulated rig, set up the way the real one is: touch the board once for its
     height, fit the sag, then calibrate against the camera. With `sensor` the vacuum has
-    the pressure sensor my hand doesn't, and the heights get probed as well."""
+    the pressure sensor my hand doesn't, and the heights get probed as well.
+
+    `fast` moves the arm at about three times the config's speeds, which changes nothing
+    about where things end up. Don't believe any times measured that way."""
     cfg = cfg or RigConfig.load()
     geom = BoardGeometry(cfg)
     arm = SimArm(arm_params or SimArmParams.for_config(cfg, seed))
