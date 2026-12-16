@@ -16,6 +16,7 @@ Every --eval-every rounds the net plays a paired-dice duel against the heuristic
 from __future__ import annotations
 
 import argparse
+import copy
 
 from robotgammon.engine.simple import HeuristicEngine
 from robotgammon.eval.duel import duel
@@ -37,6 +38,7 @@ def main() -> None:
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None)
+    ap.add_argument("--start-round", type=int, default=0, help="carry on a run that stopped after this many rounds")
     ap.add_argument("--out", default="runs/td/run")
     ap.add_argument("--eval-every", type=int, default=25)
     ap.add_argument("--eval-games", type=int, default=200)
@@ -66,9 +68,11 @@ def main() -> None:
         net, _ = load_checkpoint(args.resume, args.device)
         cfg.hidden = net.hidden
     trainer = Trainer(cfg, net)
+    trainer.round = args.start_round
 
     def evaluate(tr: Trainer) -> dict:
-        me = NetEngine(tr.net, plies=0, device=args.device)
+        # On the CPU: one position at a time, the GPU only gets in the way.
+        me = NetEngine(copy.deepcopy(tr.net).cpu(), plies=0, device="cpu")
         res = duel(me, HeuristicEngine(), games=args.eval_games, seed=tr.round, use_cube=False)
         out = {"vs_heuristic_ppg": res.ppg, "score": res.ppg}
         if args.eval_gnubg:

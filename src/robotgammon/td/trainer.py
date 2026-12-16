@@ -81,8 +81,8 @@ class Trainer:
     # ------------------------------------------------------------------ evaluation
     @torch.no_grad()
     def value_after(self, after_rows: np.ndarray) -> torch.Tensor:
-        """Mover's probabilities for afterstates (the opponent is now on roll)."""
-        out = torch.empty((len(after_rows), 5), device=self.device)
+        """Mover's probabilities for afterstates (the opponent is now on roll), on the CPU."""
+        out = torch.empty((len(after_rows), 5))
         pts = outcome_of(after_rows)
         done = pts > 0
         live = np.nonzero(~done)[0]
@@ -90,12 +90,22 @@ class Trainer:
             swapped = torch.from_numpy(swap_rows(after_rows[live]))
             for s in range(0, len(live), self.cfg.eval_batch):
                 chunk = swapped[s : s + self.cfg.eval_batch]
-                p = self.net(encode_rows_torch(chunk, self.device))
-                out[torch.from_numpy(live[s : s + self.cfg.eval_batch]).to(self.device)] = flip(p)
+                out[torch.from_numpy(live[s : s + self.cfg.eval_batch])] = flip(self._net_on(chunk))
         if done.any():
-            idx = torch.from_numpy(np.nonzero(done)[0]).to(self.device)
-            out[idx] = terminal_probs(torch.from_numpy(pts[done]).to(self.device))
+            out[torch.from_numpy(np.nonzero(done)[0])] = terminal_probs(torch.from_numpy(pts[done]))
         return out
+
+    def _net_on(self, rows: torch.Tensor) -> torch.Tensor:
+        """The net's answer for a batch, back on the CPU.
+
+        Off the CPU I round the batch up to a power of two. Metal compiles and keeps a
+        graph for every shape it meets, and every batch of afterstates is a different
+        size: my first long run on the GPU got to 42 GB and an hour a round that way."""
+        n = len(rows)
+        if self.device.type != "cpu":
+            full = max(1024, 1 << (n - 1).bit_length())
+            rows = torch.cat([rows, rows.new_zeros((full - n, rows.shape[1]))])
+        return self.net(encode_rows_torch(rows, self.device)).cpu()[:n]
 
     @staticmethod
     def _group_argmax(group: np.ndarray, eq: np.ndarray, n_groups: int) -> np.ndarray:
@@ -128,7 +138,7 @@ class Trainer:
             after = self._buf[:m]
             owner = self._owner[:m]
             probs = self.value_after(after)
-            eq = equity(probs).cpu().numpy()
+            eq = equity(probs).numpy()
             if eps > 0:
                 # epsilon-greedy per decision: a game that explores this turn picks one
                 # of its legal moves at random (the bonus dwarfs any equity). I used to
@@ -139,7 +149,7 @@ class Trainer:
             best = self._group_argmax(owner, eq, len(idx))
             chosen = after[best]
             positions.append(starts.copy())
-            targets.append(probs[torch.from_numpy(best).to(self.device)].cpu().numpy())
+            targets.append(probs[torch.from_numpy(best)].numpy())
             finished = outcome_of(chosen) > 0
             nxt = swap_rows(chosen)
             state[idx] = nxt
@@ -150,17 +160,17 @@ class Trainer:
     @torch.no_grad()
     def exact_targets(self, positions: np.ndarray, chunk: int = 256) -> np.ndarray:
         out = np.empty((len(positions), 5), np.float32)
-        weights = torch.from_numpy(ROLL_WEIGHTS.astype(np.float32)).to(self.device)
+        weights = torch.from_numpy(ROLL_WEIGHTS.astype(np.float32))
         for s in range(0, len(positions), chunk):
             starts = positions[s : s + chunk]
             m = batch_all_rolls(starts, self._buf, self._ridx, self._owner)
             after, ridx, owner = self._buf[:m], self._ridx[:m], self._owner[:m]
             probs = self.value_after(after)
-            eq = equity(probs).cpu().numpy()
+            eq = equity(probs).numpy()
             group = owner * 21 + ridx
             best = self._group_argmax(group, eq, len(starts) * 21)
-            best_p = probs[torch.from_numpy(best).to(self.device)].reshape(len(starts), 21, 5)
-            out[s : s + len(starts)] = (best_p * weights[None, :, None]).sum(1).cpu().numpy()
+            best_p = probs[torch.from_numpy(best)].reshape(len(starts), 21, 5)
+            out[s : s + len(starts)] = (best_p * weights[None, :, None]).sum(1).numpy()
         return out
 
     # ------------------------------------------------------------------ learning
@@ -179,6 +189,8 @@ class Trainer:
             g["lr"] = self._lr()
         self.net.train()
         perm = self.rng.permutation(len(positions))
+        if self.device.type != "cpu" and len(perm) > self.cfg.batch_size:
+            perm = perm[: len(perm) // self.cfg.batch_size * self.cfg.batch_size]  # whole batches, see _net_on
         x_all = torch.from_numpy(positions)
         y_all = torch.from_numpy(targets).to(self.device)
         total, count = 0.0, 0
