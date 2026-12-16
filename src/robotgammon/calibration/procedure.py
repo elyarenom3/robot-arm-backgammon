@@ -5,8 +5,9 @@ place a calibration puck (a spare checker) and find its centre in the rectified 
 which measures exactly what matters: where a placed checker ends up. In the simulator
 it is the ground-truth tip plus camera noise.
 
-Heights come from probing: lower the cup with the pump running until it seals on the
-board. The plunger has 12 mm of spring travel, so overshooting a little is harmless.
+Heights come from touching the board once, by hand (scripts/jog.py), plus the sag the
+arm's own encoders can see. With a pressure sensor in the line I can also probe: lower the
+cup with the pump running until it seals on the board.
 """
 
 from __future__ import annotations
@@ -40,8 +41,8 @@ def calibration_grid(geom: BoardGeometry, spacing: float = 60.0, z: float = 5.0,
         for i in (0, 1):
             c = geom.cradle(i)
             pts.append([c.x, c.y, z])
-        # Dice get picked anywhere in the tray, and a die face leaves only a couple of
-        # millimetres of slack around a 15 mm cup, so the tray gets its own little grid.
+        # Dice get picked anywhere in the tray, and a die face leaves only a few
+        # millimetres of slack around the cup, so the tray gets its own little grid.
         x0, y0, x1, y1 = geom.dice_tray()
         for x in np.linspace(x0 + 15, x1 - 15, 3):
             for y in np.linspace(y0 + 15, y1 - 15, 3):
@@ -82,6 +83,8 @@ def collect(ctl: ArmController, observe: Observer, points: np.ndarray, run: Cali
 def probe_surface(ctl: ArmController, vacuum: Vacuum, xy, z_start: float = 6.0, z_end: float = -8.0,
                   step: float = 0.5, settle: float = 0.15) -> float | None:
     """Commanded height at which the cup first seals on the board at xy, or None."""
+    if not vacuum.has_sensor:
+        raise ValueError("probing needs a pressure sensor: without one the cup can't tell when it touches")
     saved, ctl.correction = ctl.correction, None
     try:
         ctl.move_to(np.array([xy[0], xy[1], z_start]))
@@ -172,11 +175,27 @@ def check_and_refit(ctl: ArmController, model: ErrorModel, run: CalibrationRun, 
     return new, verify(ctl, new, observe, check_points, tol), True
 
 
-def fit_gravity_from_feedback(ctl: ArmController, points: np.ndarray, settle: float = 0.4) -> GravityModel:
+def gravity_points(geom: BoardGeometry, z: float = 40.0) -> np.ndarray:
+    """Poses all over the table for the sag fit, high enough to clear anything on it."""
+    x0, y0, x1, y1 = geom.field_bounds()
+    pts = [[x, y, z] for x in np.linspace(x0 + 15, x1 - 15, 5) for y in np.linspace(y0 + 20, y1 - 20, 4)]
+    tx0, ty0, tx1, ty1 = geom.dice_tray()
+    off = [geom.off_slot(k) for k in (0, 2, 12, 14)]
+    pts += [[(tx0 + tx1) / 2, (ty0 + ty1) / 2, z]] + [[o.x, o.y, z] for o in off]
+    return np.array(pts, float)
+
+
+def fit_gravity_from_feedback(ctl: ArmController, points: np.ndarray, settle: float = 0.4,
+                              touch_xy=None) -> GravityModel:
     """Sag as the arm's own encoders see it: command a pose, read T:105, compare heights.
 
     No camera needed. This only captures the part of the error the encoders can see
-    (servo deflection under load), which is why the camera/probe fit still runs after."""
+    (servo deflection under load), which is why the camera fit still runs after.
+
+    touch_xy is where (arm frame) I lowered the cup until it touched, to find the board's
+    height. The arm sagged there too, and that height already has the sag in it, so the
+    model only adds what other places sag more than that one. None if the height was
+    measured some other way, with a ruler say."""
     cmds, meas = [], []
     saved_c, saved_g = ctl.correction, ctl.gravity
     ctl.correction, ctl.gravity = None, None
@@ -191,4 +210,8 @@ def fit_gravity_from_feedback(ctl: ArmController, points: np.ndarray, settle: fl
             meas.append(tz)
     finally:
         ctl.correction, ctl.gravity = saved_c, saved_g
-    return GravityModel.fit(ctl.kin, np.array(cmds), np.array(meas))
+    model = GravityModel.fit(ctl.kin, np.array(cmds), np.array(meas))
+    if touch_xy is not None:
+        model.coef[3] -= model.sag(ctl.kin, float(touch_xy[0]), float(touch_xy[1]), -ctl.mount.shoulder_height,
+                                   ctl.preferred_pitch)
+    return model

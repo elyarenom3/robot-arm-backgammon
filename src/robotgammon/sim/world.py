@@ -2,8 +2,11 @@
 
 It is deliberately simple physics, just enough to make the robot's software face the
 problems the real table will give it:
-  * suction only works if the cup is centred well enough on a flat top and actually
-    touching it (the plunger gives `compliance` mm of slack);
+  * suction only works if the cup is centred well enough on a flat top and its whole
+    lip is touching: the bellows give a few millimetres of squash, and a tilted cup
+    needs some of that just to lay its lip flat. Nothing tells the robot whether it
+    worked: there's no pressure sensor, unless I ask for one;
+  * once it has sealed, the folds pull the checker up by as much as they can squash;
   * a released checker slips a little, lands on whatever is under it, and tilts if it
     ends up half on top of another one;
   * dice dropped in the tower come out somewhere random in the tray, now and then
@@ -67,9 +70,11 @@ class CubeObj:
 
 
 class WorldVacuum(SimVacuum):
-    def __init__(self, world: SimWorld):
-        super().__init__()
+    def __init__(self, world: SimWorld, sensor: bool = False, grip_wait: float = 0.3, release_wait: float = 0.25):
+        super().__init__(sensor)
         self.world = world
+        if not sensor:
+            self.grip_wait, self.release_wait = grip_wait, release_wait
 
     def grip(self) -> None:
         super().grip()
@@ -80,6 +85,8 @@ class WorldVacuum(SimVacuum):
         super().release()
 
     def holding(self) -> bool | None:
+        if not self.has_sensor:
+            return None
         # The pump keeps pulling while the arm moves, so contact made after switching
         # it on still seals (that is how probing works).
         if self.on and not self.sealed:
@@ -93,7 +100,7 @@ class WorldVacuum(SimVacuum):
 class SimWorld:
     def __init__(self, geom: BoardGeometry, arm: SimArm, mount: MountTransform | None = None, seed: int = 0,
                  slip: float = 0.3, p_cocked: float = 0.02, human_sloppiness: float = 2.5,
-                 p_grip_cocked: float = 0.7):
+                 p_grip_cocked: float = 0.7, sensor: bool = False, p_miss: float = 0.0):
         self.geom = geom
         self.arm = arm
         cfg = geom.cfg
@@ -107,8 +114,13 @@ class SimWorld:
         self.human_sloppiness = human_sloppiness
         self.cd = geom.cd
         self.ct = geom.ct
-        self.cup_r = float(cfg.get("tool.cup_diameter", 15.0)) / 2
-        self.compliance = float(cfg.get("tool.compliance", 12.0))
+        self.cup_r = float(cfg.get("tool.cup_diameter", 10.0)) / 2
+        self.compliance = float(cfg.get("tool.compliance", 4.0))
+        self.lip_flex = 1.0  # what a soft lip makes up for at its edge, mm
+        self.cup_lean = math.radians(float(cfg.get("tool.cup_lean_deg", 0.0)))
+        self.p_miss = p_miss  # grips that don't take for no good reason (dust, a scratch)
+        # How far each grip pushed past what the bellows can give, when it did (mm).
+        self.squashed: list[float] = []
         self.die_size = float(cfg.get("fixtures.die_size", 19.0))
         self.cube_size = float(cfg.get("fixtures.cube_size", 25.0))
         self.checkers: list[Checker] = []
@@ -117,7 +129,8 @@ class SimWorld:
         self.held = None
         self.held_by = ""  # "cup" or "jaw"
         self.held_offset = np.zeros(2)
-        self.vacuum = WorldVacuum(self)
+        vac = cfg.get("vacuum") or {}
+        self.vacuum = WorldVacuum(self, sensor, float(vac.get("grip_wait", 0.3)), float(vac.get("release_wait", 0.25)))
         # The stock gripper's jaw, for the learned dice skill: it grips a die between
         # the moving jaw and the cup sleeve on the fixed jaw. In here it grips at the
         # tool point, which is close enough to test the plumbing, not the physics.
@@ -212,39 +225,67 @@ class SimWorld:
                 return p
         return p
 
+    def cup_tilt(self) -> float:
+        """How far off square the cup is to a level surface (radians)."""
+        return abs(self.arm.true_pitch() + self.cup_lean - math.pi / 2)
+
+    def _seals_on(self, top: float, tip_z: float) -> bool:
+        """Is the lip down all the way round on a level surface at `top`?
+
+        tip_z is where the middle of the lip would be if nothing were in its way. A cup
+        tilted by t has one side of its lip r sin(t) higher than that, so it has to be
+        pushed in at least that far (less what the soft lip gives)."""
+        press = top - tip_z
+        edge = self.cup_r * math.sin(self.cup_tilt())
+        return press >= max(-0.3, edge - self.lip_flex)
+
+    def _note_squash(self, top: float, tip_z: float) -> None:
+        """The low side of the lip runs out of folds first; past that the arm is
+        pushing on whatever is underneath."""
+        over = (top - tip_z) + self.cup_r * math.sin(self.cup_tilt()) - self.compliance - self.lip_flex
+        if over > 0:
+            self.squashed.append(round(over, 2))
+
     def _try_grip(self) -> bool:
         tip = self.tip()
         if self.held is not None:
             return True
+        # Pushing a little too far still seals (and goes down in `squashed`). Further than
+        # a whole checker and I can't have come down on top of it.
+        deepest = self.compliance + self.ct
         candidates = []
         for c in self.checkers:
             d = float(np.linalg.norm(c.pos[:2] - tip[:2]))
-            if d <= self.cd / 2 - self.cup_r and c.top - self.compliance <= tip[2] <= c.top + 0.5 and not c.tilted:
+            if d <= self.cd / 2 - self.cup_r and c.top - tip[2] <= deepest and self._seals_on(c.top, tip[2]) and not c.tilted:
                 candidates.append((c.top, c))
         for die in self.dice:
             top_xy, top = die.top(self.die_size)
             d = float(np.linalg.norm(top_xy - tip[:2]))
-            if d <= self.die_size / 2 - self.cup_r + 0.5 and top - self.compliance <= tip[2] <= top + 0.5 and (
+            if d <= self.die_size / 2 - self.cup_r + 0.5 and top - tip[2] <= deepest and self._seals_on(top, tip[2]) and (
                     not die.cocked or self.rng.random() < self.p_grip_cocked):
                 candidates.append((top, die))
         d = float(np.linalg.norm(self.cube.pos[:2] - tip[:2]))
         top = self.cube.pos[2] + self.cube_size
-        if d <= self.cube_size / 2 - self.cup_r + 0.5 and top - self.compliance <= tip[2] <= top + 0.5:
+        if d <= self.cube_size / 2 - self.cup_r + 0.5 and top - tip[2] <= deepest and self._seals_on(top, tip[2]):
             candidates.append((top, self.cube))
         if not candidates:
             # Pressed onto bare board: the cup seals on the surface (that is how I probe
             # heights during calibration), but there is nothing to carry.
             x0, y0, x1, y1 = self.geom.field_bounds()
-            if -self.compliance <= tip[2] <= 0.5 and x0 <= tip[0] <= x1 and y0 <= tip[1] <= y1:
+            if self._seals_on(0.0, tip[2]) and x0 <= tip[0] <= x1 and y0 <= tip[1] <= y1:
                 self.events.append("seal on board")
                 return True
             self.events.append("miss")
             return False
-        _, obj = max(candidates, key=lambda t: t[0])
+        top, obj = max(candidates, key=lambda t: t[0])
+        self._note_squash(top, float(tip[2]))
         # It must be the top of its stack: nothing resting on it.
         if isinstance(obj, Checker) and any(o is not obj and o.pos[2] > obj.pos[2] + 1 and
                                             np.linalg.norm(o.pos[:2] - obj.pos[:2]) < self.cd * 0.9 for o in self.checkers):
             self.events.append("covered")
+            return False
+        if self.p_miss and self.rng.random() < self.p_miss:
+            self.events.append("leak")
             return False
         self.held = obj
         self.held_by = "cup"
@@ -280,6 +321,11 @@ class SimWorld:
         self.events.append("jaw miss")
         return cmd
 
+    def held_top(self, tip: np.ndarray) -> float:
+        """Height of the top of whatever is on the cup: the vacuum closes the folds, so
+        it hangs that much above where the empty lip would be. (The jaw doesn't.)"""
+        return float(tip[2]) + (self.compliance if self.held_by == "cup" else 0.0)
+
     def _release(self, by: str | None = None) -> None:
         if self.held is None or (by is not None and self.held_by != by):
             return
@@ -306,7 +352,10 @@ class SimWorld:
         # it slides off and ends up flush; more than that and it lands on top, tilted.
         xy = self._nudge(xy, exclude=obj, lo=self.slide_off)
         z, tilted = self._support(xy, exclude=obj)
-        if tip[2] - self.ct - z > 8.0:
+        drop = self.held_top(tip) - self.ct - z
+        if drop < -1.0:
+            self.squashed.append(round(-drop, 2))
+        if drop > 8.0:
             # Dropped from high up: it bounces somewhere nearby.
             xy = xy + self.rng.normal(0, 4.0, 2)
             z, tilted = self._support(xy, exclude=obj)
@@ -394,13 +443,13 @@ class SimWorld:
         for c in self.checkers:
             pos = c.pos.copy()
             if c is self.held:
-                pos = np.array([held_xy[0], held_xy[1], tip[2] - self.ct])
+                pos = np.array([held_xy[0], held_xy[1], self.held_top(tip) - self.ct])
             out["checkers"].append({"color": c.color, "pos": pos, "tilted": c.tilted, "uid": c.uid})
         for d in self.dice:
             pos = d.pos.copy()
             if d is self.held:
                 below = self.die_size / 2 if self.held_by == "jaw" else self.die_size
-                pos = np.array([held_xy[0], held_xy[1], tip[2] - below])
+                pos = np.array([held_xy[0], held_xy[1], self.held_top(tip) - below])
             out["dice"].append({"value": d.value, "pos": pos, "yaw": d.yaw, "cocked": d.cocked, "uid": d.uid,
                                 "tilt": d.tilt})
         out["cube"] = {"value": self.cube.value, "pos": self.cube.pos.copy(), "yaw": self.cube.yaw}
