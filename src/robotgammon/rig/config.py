@@ -75,6 +75,8 @@ class RigConfig:
         p = Path(path) if path else DEFAULT_PATH
         data = yaml.safe_load(p.read_text())
         local = Path(override) if override else p.parent / "local.yaml"
+        if override and not local.exists():
+            raise ConfigError(f"there's no settings file at {local}")
         if local.exists() and (override or os.environ.get("ROBOTGAMMON_LOCAL", "1") != "0"):
             try:
                 over = yaml.safe_load(local.read_text()) or {}

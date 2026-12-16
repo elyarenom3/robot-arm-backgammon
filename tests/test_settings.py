@@ -97,3 +97,12 @@ def test_the_settings_command(tmp_path, capsys):
 
 def test_the_default_config_is_where_i_think():
     assert Path(DEFAULT_PATH).name == "rig.yaml" and DEFAULT_PATH.exists()
+
+
+def test_a_settings_file_that_is_not_there_is_not_ignored(tmp_path, capsys):
+    from robotgammon.cli import main
+
+    with pytest.raises(ConfigError, match="no settings file"):
+        RigConfig.load(override=tmp_path / "loca.yaml")
+    assert main(["rig", "settings", "--config", str(tmp_path / "loca.yaml")]) == 1
+    assert "no settings file" in capsys.readouterr().out

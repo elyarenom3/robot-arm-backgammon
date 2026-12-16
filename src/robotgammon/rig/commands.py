@@ -25,10 +25,14 @@ from .config import RigConfig, RigSetupError
 from .live import CALIB_DIR, build_live_rig, calibration_z, puck_observer
 from .settings import USED_RECORD, check_settings, snapshot
 
+LOCAL = "configs/local.yaml"
+
 
 def _cfg(args) -> RigConfig:
-    over = Path(args.config) if getattr(args, "config", None) else None
-    return RigConfig.load(override=over if over and over.exists() else None)
+    over = getattr(args, "config", None)
+    if over == LOCAL and not Path(over).exists():
+        over = None  # nothing measured yet, which is fine. Any other file I'm told to use has to be there
+    return RigConfig.load(override=over)
 
 
 def _in_words(cmd):
@@ -73,11 +77,11 @@ def add_rig_parser(sub) -> None:
         p.add_argument("--arm", default="serial:/dev/ttyUSB0", help="serial:PORT, auto (find it), wifi:HOST or sim")
         p.add_argument("--vacuum", default="arm",
                        help="arm (its lamp socket), relay:PORT, serial:PORT (with a pressure sensor) or sim")
-        p.add_argument("--config", default="configs/local.yaml", help="overrides on top of configs/rig.yaml")
+        p.add_argument("--config", default=LOCAL, help="overrides on top of configs/rig.yaml")
         p.add_argument("--calib", default=str(CALIB_DIR))
 
     st = rsub.add_parser("settings", help="check my settings without moving anything")
-    st.add_argument("--config", default="configs/local.yaml")
+    st.add_argument("--config", default=LOCAL)
     st.add_argument("--calib", default=str(CALIB_DIR))
     st.set_defaults(func=_in_words(rig_settings))
 
@@ -85,7 +89,7 @@ def add_rig_parser(sub) -> None:
     c.add_argument("--images", help="folder of photos of the ChArUco board")
     c.add_argument("--capture", type=int, default=0, help="grab this many frames from the camera instead")
     c.add_argument("--device", default=None)
-    c.add_argument("--config", default="configs/local.yaml")
+    c.add_argument("--config", default=LOCAL)
     c.add_argument("--calib", default=str(CALIB_DIR))
     c.set_defaults(func=_in_words(rig_camera))
 
@@ -113,7 +117,7 @@ def add_rig_parser(sub) -> None:
 
     sh = rsub.add_parser("sheets", help="printable corner markers and ChArUco board, at true size")
     sh.add_argument("--out", default="sheets")
-    sh.add_argument("--config", default="configs/local.yaml")
+    sh.add_argument("--config", default=LOCAL)
     sh.set_defaults(func=_in_words(rig_sheets))
 
     pl = rsub.add_parser("play", help="play a match against the robot")
