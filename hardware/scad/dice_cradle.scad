@@ -1,5 +1,5 @@
 // Two square pockets that hold the dice at known spots. The arm calibration visits
-// them (a die face leaves the 15 mm cup only a couple of millimetres of slack, so
+// them (a die face leaves the cup only a few millimetres of slack, so
 // I want the error model fitted there), and they're where a scripted or learned dice
 // skill can start from. Pocket floors are level with the playing surface.
 

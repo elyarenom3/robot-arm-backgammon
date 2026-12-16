@@ -6,15 +6,18 @@ from pathlib import Path
 
 import pytest
 
-from robotgammon.rig.config import RigConfig
+from robotgammon.rig.config import DEFAULT_PATH, RigConfig
 from robotgammon.rig.scad import footprints, overlaps, scad_params
 
 SCAD = Path(__file__).resolve().parent.parent / "hardware" / "scad"
 
 
 def test_scad_params_match_the_rig_config():
-    """If this fails, rig.yaml changed and the parts didn't: run scripts/make_parts.py."""
-    assert (SCAD / "rig_params.scad").read_text() == scad_params(RigConfig.load())
+    """If this fails, the config changed and the parts didn't: run scripts/make_parts.py.
+    That goes by my own measurements too, if I've got any, so this has to as well."""
+    local = DEFAULT_PATH.parent / "local.yaml"
+    cfg = RigConfig.load(override=local if local.exists() else None)
+    assert (SCAD / "rig_params.scad").read_text() == scad_params(cfg)
 
 
 def test_parts_dont_overlap_or_hide_markers():
@@ -48,7 +51,7 @@ def test_dice_land_where_the_arm_can_reach_and_the_camera_reads():
 
 
 @pytest.mark.skipif(shutil.which("openscad") is None, reason="needs OpenSCAD")
-@pytest.mark.parametrize("part", ["dice_tower", "dice_tray", "bearoff_tray", "dice_cradle", "cup_mount"])
+@pytest.mark.parametrize("part", ["dice_tower", "dice_tray", "bearoff_tray", "dice_cradle", "cup_mount_m5"])
 def test_part_renders_to_a_closed_solid(part, tmp_path):
     out = tmp_path / f"{part}.stl"
     r = subprocess.run(["openscad", "--backend=manifold", "-o", str(out), str(SCAD / f"{part}.scad")],
@@ -56,6 +59,23 @@ def test_part_renders_to_a_closed_solid(part, tmp_path):
     assert r.returncode == 0 and "ERROR" not in r.stderr and "WARNING" not in r.stderr, r.stderr
     assert "Status:     NoError" in r.stderr
     assert out.stat().st_size > 10_000
+
+
+@pytest.mark.skipif(shutil.which("openscad") is None, reason="needs OpenSCAD")
+def test_a_leaning_cup_mount_still_sits_flat_on_the_bed(tmp_path):
+    import re
+
+    def extent(lean):
+        out = tmp_path / f"lean{lean}.stl"
+        subprocess.run(["openscad", "--backend=manifold", "-D", f"lean={lean}", "-o", str(out), str(SCAD / "cup_mount_m5.scad")],
+                       capture_output=True, text=True, timeout=300, check=True)
+        v = [[float(x) for x in m] for m in re.findall(r"vertex (\S+) (\S+) (\S+)", out.read_text())]
+        return [min(c) for c in zip(*v)], [max(c) for c in zip(*v)]
+
+    for lean in (0, 12):
+        lo, _ = extent(lean)
+        assert lo[2] == pytest.approx(-2.0, abs=0.01)  # the floor, and nothing under it
+        assert lo[0] > 0.5  # nothing on the side the moving jaw closes on
 
 
 def test_printable_sheets_are_what_the_camera_looks_for():

@@ -6,7 +6,7 @@ don't overlap each other or cover a marker, and render each one to STL.
     python scripts/make_parts.py --no-stl                 # just the params and the check
 
 Rendering needs OpenSCAD on the PATH. The cup mount doesn't depend on the config: its
-numbers are at the top of hardware/scad/cup_mount.scad.
+numbers are at the top of hardware/scad/cup_mount_m5.scad.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from robotgammon.rig.config import RigConfig  # noqa: E402
 from robotgammon.rig.scad import overlaps, scad_params  # noqa: E402
 
 SCAD = ROOT / "hardware" / "scad"
-PARTS = ["dice_tower", "dice_tray", "bearoff_tray", "dice_cradle", "cup_mount"]
+PARTS = ["dice_tower", "dice_tray", "bearoff_tray", "dice_cradle", "cup_mount_m5"]
 
 
 def main() -> int:
