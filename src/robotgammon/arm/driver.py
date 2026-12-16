@@ -51,6 +51,9 @@ class ArmDriver(abc.ABC):
     def home(self) -> None:  # noqa: B027 - optional
         """Go to the power-on pose."""
 
+    def wait_until_still(self, timeout: float = 30.0, still_for: float = 0.6) -> None:  # noqa: B027 - optional
+        """Until the arm answers and has stopped moving."""
+
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)
 
@@ -101,9 +104,9 @@ class RoArmM3(ArmDriver):
             self.t.send(cmd_torque(True))
             return
         self.t.send(cmd_torque(False))
-        self._wait_until_still()
+        self.wait_until_still()
 
-    def _wait_until_still(self, timeout: float = 30.0, still_for: float = 0.6) -> None:
+    def wait_until_still(self, timeout: float = 30.0, still_for: float = 0.6) -> None:
         """Until the arm answers again and has stopped moving."""
         deadline = time.monotonic() + timeout
         last, since = None, time.monotonic()
