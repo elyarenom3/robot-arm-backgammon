@@ -5,7 +5,9 @@ For each transfer:
      back exactly on the slot) and pick it there;
   2. if the vacuum says no seal, look again and retry;
   3. place it on the destination slot;
-  4. look at where it landed; if it is off by more than `place_tol`, pick it up at
+  4. if the vacuum couldn't say (no pressure sensor), ask the camera whether the checker
+     came along (`confirm`), and go back for it if it didn't;
+  5. look at where it landed; if it is off by more than `place_tol`, pick it up at
      the observed spot and put it down again.
 Anything still wrong after `max_attempts` raises ManipulationError and the game manager
 asks the human to fix it by hand.
@@ -27,6 +29,8 @@ from .primitives import ManipulationError, Manipulator
 SlotObserver = Callable[[Slot, object], "np.ndarray | None"]
 # adjust(transfer, target_xy, picked_xy) -> where to actually put it down
 PlaceAdjust = Callable[[Transfer, np.ndarray, "np.ndarray | None"], np.ndarray]
+# confirm(transfer, picked_xy, placed_xy) -> did it come along? None if that can't be seen
+Confirm = Callable[[Transfer, np.ndarray, np.ndarray], "bool | None"]
 
 
 def clear_of(xy, obstacles, cd: float, gap: float = 0.6, max_shift: float = 3.0, exclude=None) -> np.ndarray:
@@ -73,8 +77,9 @@ class TransferResult:
 class Executor:
     def __init__(self, manip: Manipulator, observe: SlotObserver | None = None, place_tol: float = 3.0,
                  max_attempts: int = 3, verify_every: bool = True, place_adjust: PlaceAdjust | None = None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, confirm: Confirm | None = None):
         self.m = manip
+        self.confirm = confirm
         self.clock = clock
         self.observe = observe
         self.place_adjust = place_adjust
@@ -84,16 +89,23 @@ class Executor:
         self.results: list[TransferResult] = []
         self.verify_every = verify_every
 
-    def _pick_from(self, slot: Slot, color) -> tuple[bool, int, np.ndarray | None]:
-        """Pick at the observed spot. If the cup finds nothing there, the stack isn't
-        the height the game record says (a checker riding on a neighbour, one missing
-        underneath), so the next tries go one layer up, then one down."""
-        geom = self.m.geom
-        pose = geom.pose(slot)
-        ct = geom.ct
-        heights = [pose.z, pose.z + ct] + ([pose.z - ct] if pose.z - ct > ct - 0.5 else [])
-        xy = pose.xy()
-        for attempt in range(1, self.max_attempts + 1):
+    def _heights(self, slot: Slot) -> list[float]:
+        """Where to try for the top of the checker in `slot`, first try first.
+
+        A cup that came up empty most likely didn't reach, so the second try goes half
+        the bellows' travel deeper. After that, maybe the stack is a checker lower than
+        the game record says. (One higher doesn't need a try: the cup meets it early,
+        presses harder than I'd like, and seals.)"""
+        z, ct = self.m.geom.pose(slot).z, self.m.geom.ct
+        deeper = z - min(self.m.h.travel / 2, ct / 2)
+        return [z, deeper, z - ct if z - ct > ct - 0.5 else deeper]
+
+    def _pick_from(self, slot: Slot, color, first: int = 1) -> tuple[bool | None, int, np.ndarray | None]:
+        """Pick at the observed spot, from try number `first` on. Returns what pick()
+        said (True, or None for "can't tell"), the try it took, and where; or False."""
+        pose = self.m.geom.pose(slot)
+        heights = self._heights(slot)
+        for attempt in range(first, self.max_attempts + 1):
             xy = pose.xy()
             if self.observe is not None:
                 seen = self.observe(slot, color)
@@ -101,7 +113,7 @@ class Executor:
                     xy = np.asarray(seen, float)
             ok = self.m.pick(xy, heights[(attempt - 1) % len(heights)])
             if ok is not False:
-                return True, attempt, xy
+                return ok, attempt, xy
         return False, self.max_attempts, None
 
     def run_one(self, t: Transfer) -> TransferResult:
@@ -115,16 +127,26 @@ class Executor:
         return res
 
     def _run_one(self, t: Transfer, res: TransferResult) -> None:
-        ok, attempts, picked_xy = self._pick_from(t.src, t.color)
-        res.attempts = attempts
-        if not ok:
-            raise ManipulationError(f"could not pick up the checker for {t}")
         dst = self.m.geom.pose(t.dst)
-        target = dst.xy()
-        if self.place_adjust is not None:
-            target = np.asarray(self.place_adjust(t, target, picked_xy), float)
+        target: np.ndarray | None = None
+        attempt = 0
+        while True:
+            ok, attempt, picked_xy = self._pick_from(t.src, t.color, attempt + 1)
+            res.attempts = attempt
+            if ok is False:
+                raise ManipulationError(f"could not pick up the checker for {t}")
+            if target is None:  # once only: the adjuster remembers what it has placed
+                target = dst.xy()
+                if self.place_adjust is not None:
+                    target = np.asarray(self.place_adjust(t, target, picked_xy), float)
+            self.m.place(target, dst.z)
+            if ok is None and self.confirm is not None and self.confirm(t, picked_xy, target) is False:
+                res.notes.append(f"came up empty on try {attempt}")
+                if attempt >= self.max_attempts:
+                    raise ManipulationError(f"could not pick up the checker for {t}")
+                continue
+            break
         res.target_xy = target
-        self.m.place(target, dst.z)
         if self.observe is None or not self.verify_every:
             res.ok = True
             return

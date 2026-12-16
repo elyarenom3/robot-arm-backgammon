@@ -144,6 +144,14 @@ class OraclePerception:
                 where = name
         return CubeReading(c.value, where, (float(c.pos[0]), float(c.pos[1])))
 
+    def hidden(self, xy, z: float = 0.0) -> bool:
+        """Would the arm be in front of this spot, seen from straight above?"""
+        base = self.world.mount.base_xy
+        tip = self.world.tip()[:2]
+        ab = tip - base
+        t = float(np.clip((np.asarray(xy, float)[:2] - base) @ ab / max(1e-9, ab @ ab), 0.0, 1.0))
+        return float(np.linalg.norm(base + t * ab - np.asarray(xy, float)[:2])) < 55.0 + self.geom.cd / 2
+
     def locate(self, slot, color, view=None):
         c = self.world.find_checker(slot, color)
         if c is None:

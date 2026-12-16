@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -18,15 +19,28 @@ class ManipulationError(RuntimeError):
 
 @dataclass
 class Heights:
-    pick_press: float = 3.0  # aim this far below the top so the plunger compresses
-    place_clearance: float = 2.0  # let go this far above where the checker will rest
+    pick_press: float = 2.0  # aim this far below the top, so the bellows squash half way
+    # Let go this far above where the checker will rest (below it, when negative: the
+    # bellows pull a held checker up by about their travel).
+    place_clearance: float = -2.0
     drop_above_mouth: float = 12.0
     tower_clearance: float = 15.0  # how far above the rim anything crosses the tower
+    cup_radius: float = 5.0
+    travel: float = 4.0  # how far the bellows squash
 
     @staticmethod
     def from_config(cfg) -> Heights:
-        h = cfg["heights"]
-        return Heights(float(h.get("pick_press", 3.0)), float(h.get("place_clearance", 2.0)))
+        h, t = cfg["heights"], cfg["tool"]
+        return Heights(float(h.get("pick_press", 2.0)), float(h.get("place_clearance", -2.0)),
+                       cup_radius=float(t.get("cup_diameter", 10.0)) / 2, travel=float(t.get("compliance", 4.0)))
+
+    def press(self, tilt: float) -> float:
+        """How far below an object's top to aim, with the cup `tilt` radians off square.
+
+        Half the travel leaves the same room for the top being higher or lower than I
+        think. A tilted cup's lip starts with one side up in the air, and has to be
+        pushed in that much further before it lies flat and can seal."""
+        return min(max(self.pick_press, self.cup_radius * math.sin(abs(tilt))), max(self.travel, self.pick_press))
 
 
 class Manipulator:
@@ -40,19 +54,29 @@ class Manipulator:
         self.holding = False
         self.stats = {"picks": 0, "pick_fails": 0, "places": 0}
 
-    def _sealed(self) -> bool | None:
+    def _grip(self) -> bool | None:
+        """Suction on, and wait until it has hold. None: there's no way to tell here."""
+        self.vacuum.grip()
+        if not self.vacuum.has_sensor:
+            self.ctl.driver.wait(self.vacuum.grip_wait)
         s = self.vacuum.wait_for_seal()
         if s is None and self.seal_check is not None:
             s = self.seal_check()
         return s
 
+    def _let_go(self, extra: float = 0.1) -> None:
+        self.vacuum.release()
+        self.ctl.driver.wait(self.vacuum.release_wait + extra)
+        self.holding = False
+
     def pick(self, xy, top_z: float) -> bool | None:
         """Pick whatever has its top face at (xy, top_z). True/False if I can tell from
         the vacuum sensor, None if I can't (the camera will tell later)."""
         self.stats["picks"] += 1
-        self.ctl.move_to(np.array([xy[0], xy[1], top_z - self.h.pick_press]))
-        self.vacuum.grip()
-        ok = self._sealed()
+        top = np.array([xy[0], xy[1], top_z], float)
+        tilt = self.ctl.cup_tilt(self.ctl.approach_pitch(top))
+        self.ctl.move_to(top - [0.0, 0.0, self.h.press(tilt)])
+        ok = self._grip()
         if ok is False:
             self.vacuum.release()
             self.stats["pick_fails"] += 1
@@ -66,9 +90,7 @@ class Manipulator:
         """Put the held object down so that its top face ends at rest_top_z."""
         self.stats["places"] += 1
         self.ctl.move_to(np.array([xy[0], xy[1], rest_top_z + self.h.place_clearance]))
-        self.vacuum.release()
-        self.ctl.driver.wait(0.1)
-        self.holding = False
+        self._let_go()
         self.ctl.lift()
 
     def pick_pose(self, pose: Pose) -> bool | None:
@@ -99,9 +121,7 @@ class Manipulator:
         above = np.array([m.x, m.y, clear])
         ctl.transit(above, ctl._transit_pitch(above, ctl.pitch_for(above)))
         ctl.line(np.array([m.x, m.y, m.z + self.h.drop_above_mouth]), speed=ctl.limits.v_descend * 3, adapt=True)
-        self.vacuum.release()
-        ctl.driver.wait(0.2)
-        self.holding = False
+        self._let_go(0.2)
         self.leave_tower()
 
     def leave_tower(self) -> None:
@@ -116,7 +136,8 @@ class Manipulator:
 
     def roll_dice(self, dice_xy: list) -> int:
         """Pick each die from where the camera saw it and drop it down the tower.
-        Returns how many dice went in."""
+        Returns how many dice went in, as far as I can tell: without a pressure sensor
+        that's all of them, and the caller has to look whether any stayed behind."""
         size = float(self.geom.fixtures["die_size"])
         n = 0
         for xy in dice_xy:
@@ -128,6 +149,7 @@ class Manipulator:
         return n
 
     def move_cube(self, src: str, dst: str, src_xy=None) -> bool:
+        """False if I know I didn't get hold of it (without a sensor, I don't)."""
         size = float(self.geom.fixtures["cube_size"])
         a = self.geom.cube_pose(src).xy() if src_xy is None else np.asarray(src_xy, float)
         if self.pick(a, size) is False:

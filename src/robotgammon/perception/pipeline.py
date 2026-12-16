@@ -74,3 +74,17 @@ class Perception:
         # higher up the stack sits on a different plane, so re-intersect its ray.
         px = self.cam.project(np.array([[best.x, best.y, self.geom.ct]]))
         return self.cam.pixel_to_board(px, pose.z)[0][:2]
+
+    def hidden(self, xy, z: float = 0.0) -> bool:
+        """Is the arm in front of a checker-sized spot in the picture right now? When I
+        don't know where the arm is, I say yes."""
+        mask = self.hands.arm_mask() if self.hands.arm_mask is not None else None
+        if mask is None:
+            return True
+        a = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+        ring = np.column_stack([xy[0] + self.geom.cd / 2 * np.cos(a), xy[1] + self.geom.cd / 2 * np.sin(a),
+                                np.full(12, z)])
+        px = np.round(self.cam.project(np.vstack([ring, [xy[0], xy[1], z]]))).astype(int)
+        h, w = mask.shape[:2]
+        inside = (px[:, 0] >= 0) & (px[:, 0] < w) & (px[:, 1] >= 0) & (px[:, 1] < h)
+        return bool((mask[px[inside, 1], px[inside, 0]] > 0).any())
