@@ -1,11 +1,18 @@
 """Suction cup control.
 
-The best version is a little Arduino board (hardware/firmware/vacuum/vacuum.ino) driving a
-12 V pump, a 3-way vent valve and a pressure sensor, so I can both release cleanly
-and *know* whether a checker is on the cup. The cheap version switches the pump from
-the arm's own 12 V switched output (the one Waveshare wire to the optional lamp,
-{"T":114,"led":0..255}); that has no valve and no sensor, so release relies on a
-bleed hole and pick success can only be checked by the camera.
+My hand is a 12 V diaphragm pump and a 12 V 3-way valve wired side by side, so one switch
+works both: on, the pump pulls through the cup; off, the valve opens the cup to the room
+and the checker drops at once. Two things can be that switch:
+
+  ArmSwitchVacuum   the arm's own 12 V lamp socket, {"T":114,"led":0..255}. No extra boards.
+  RelayVacuum       a USB relay with its own 12 V supply, if the socket can't carry the pump.
+
+Neither can feel whether the cup has sealed, so I give the pump and the valve fixed times
+(vacuum.grip_wait and vacuum.release_wait in the config) and let the camera say afterwards
+whether the checker came along.
+
+SerialVacuum is the fancier version: an Arduino Nano (hardware/firmware/vacuum/vacuum.ino)
+with a pressure sensor in the line, which *knows* when it has hold of something.
 """
 
 from __future__ import annotations
@@ -13,6 +20,7 @@ from __future__ import annotations
 import abc
 import time
 
+from .protocol import cmd_lamp
 from .transport import Transport
 
 
@@ -20,6 +28,11 @@ class Vacuum(abc.ABC):
     has_sensor: bool = False
     #: Below this gauge pressure (kPa, negative = vacuum) I count the cup as sealed.
     seal_threshold: float = -20.0
+    # With no sensor to ask, how long I give it (seconds) between switching on and
+    # lifting, and between switching off and moving away. The Manipulator does the
+    # waiting, on the arm's clock.
+    grip_wait: float = 0.0
+    release_wait: float = 0.0
 
     @abc.abstractmethod
     def grip(self) -> None:
@@ -87,27 +100,60 @@ class SerialVacuum(Vacuum):
 
 
 class ArmSwitchVacuum(Vacuum):
-    """Pump on the arm's 12 V switched port (PWM via T:114). No valve, no sensor."""
+    """Pump and valve on the arm's 12 V lamp socket (PWM via T:114). No sensor."""
 
-    def __init__(self, transport: Transport, duty: int = 255, bleed_wait: float = 0.25):
+    def __init__(self, transport: Transport, duty: int = 255, grip_wait: float = 0.3, release_wait: float = 0.25):
         self.t = transport
-        self.duty = duty
-        self.bleed_wait = bleed_wait
+        self.duty = int(duty)
+        self.grip_wait = float(grip_wait)
+        self.release_wait = float(release_wait)
 
     def grip(self) -> None:
-        self.t.send({"T": 114, "led": int(self.duty)})
+        self.t.send(cmd_lamp(self.duty))
 
     def release(self) -> None:
-        self.t.send({"T": 114, "led": 0})
-        time.sleep(self.bleed_wait)
+        self.t.send(cmd_lamp(0))
+
+    def close(self) -> None:
+        self.release()  # the socket stays on until somebody says otherwise
+
+
+class RelayVacuum(Vacuum):
+    """Pump and valve on a one-channel USB relay (the "LCUS-1" kind, with a CH340 chip).
+    Four bytes a command: A0, channel, on or off, and the sum of the first three."""
+
+    ON = bytes([0xA0, 0x01, 0x01, 0xA2])
+    OFF = bytes([0xA0, 0x01, 0x00, 0xA1])
+
+    def __init__(self, port, grip_wait: float = 0.3, release_wait: float = 0.25):
+        """port: a device name, or anything with write() and close()."""
+        if isinstance(port, str):
+            import serial
+
+            port = serial.Serial(port, 9600, timeout=0.3)
+            time.sleep(0.1)
+        self.ser = port
+        self.grip_wait = float(grip_wait)
+        self.release_wait = float(release_wait)
+
+    def grip(self) -> None:
+        self.ser.write(self.ON)
+
+    def release(self) -> None:
+        self.ser.write(self.OFF)
+
+    def close(self) -> None:
+        self.release()
+        if hasattr(self.ser, "flush"):
+            self.ser.flush()
+        self.ser.close()
 
 
 class SimVacuum(Vacuum):
     """State only; the simulated world decides what actually sticks to the cup."""
 
-    has_sensor = True
-
-    def __init__(self):
+    def __init__(self, sensor: bool = True):
+        self.has_sensor = sensor
         self.on = False
         self.sealed = False
         self.events: list[str] = []
@@ -122,6 +168,8 @@ class SimVacuum(Vacuum):
         self.events.append("release")
 
     def pressure(self) -> float | None:
+        if not self.has_sensor:
+            return None
         return -45.0 if (self.on and self.sealed) else (-3.0 if self.on else 0.0)
 
     def wait_for_seal(self, timeout: float = 0.6, poll: float = 0.03) -> bool | None:

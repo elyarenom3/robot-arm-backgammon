@@ -10,7 +10,8 @@ the rig starts, so a nudged tripod costs nothing.
 
 Device specs on the command line:
   --arm serial:/dev/ttyUSB0 | wifi:192.168.4.1 | sim
-  --vacuum serial:/dev/ttyUSB1 | arm | sim
+  --vacuum arm | relay:/dev/ttyUSB1 | serial:/dev/ttyUSB1 | sim
+           (the arm's lamp socket, a USB relay, or the Nano with the pressure sensor)
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import numpy as np
 from ..arm.controller import ArmController
 from ..arm.driver import ArmDriver, RoArmM3
 from ..arm.gravity import GravityModel
-from ..arm.vacuum import ArmSwitchVacuum, SerialVacuum, SimVacuum, Vacuum
+from ..arm.vacuum import ArmSwitchVacuum, RelayVacuum, SerialVacuum, SimVacuum, Vacuum
 from ..calibration.camera import BoardCamera, Intrinsics
 from ..calibration.fit import ErrorModel
 from ..manip.primitives import Manipulator
@@ -37,8 +38,9 @@ class RigSetupError(RuntimeError):
     pass
 
 
-def connect_arm(spec: str):
-    """(transport or None, driver) for an --arm spec."""
+def connect_arm(spec: str, cfg: RigConfig | None = None):
+    """(transport or None, driver) for an --arm spec. The config only matters to the
+    simulated arm, which gets the hand it describes."""
     kind, _, where = spec.partition(":")
     if kind == "serial":
         from ..arm.transport import SerialTransport
@@ -53,21 +55,32 @@ def connect_arm(spec: str):
     if kind == "sim":
         from ..arm.sim import SimArm, SimArmParams
 
-        return None, SimArm(SimArmParams())
+        return None, SimArm(SimArmParams() if cfg is None else SimArmParams.for_config(cfg))
     raise RigSetupError(f"unknown arm spec {spec!r} (serial:PORT, wifi:HOST or sim)")
 
 
-def connect_vacuum(spec: str, transport) -> Vacuum:
+def connect_vacuum(spec: str, transport, cfg: RigConfig | None = None) -> Vacuum:
+    """The vacuum for a --vacuum spec, switched off (whatever ran last may have died
+    with the pump on)."""
+    v = (cfg.get("vacuum") if cfg is not None else None) or {}
+    waits = {"grip_wait": float(v.get("grip_wait", 0.3)), "release_wait": float(v.get("release_wait", 0.25))}
     kind, _, where = spec.partition(":")
     if kind == "serial":
-        return SerialVacuum(where)
-    if kind == "arm":
+        vac: Vacuum = SerialVacuum(where)
+    elif kind == "relay":
+        if not where:
+            raise RigSetupError("which port is the relay on? --vacuum relay:PORT")
+        vac = RelayVacuum(where, **waits)
+    elif kind == "arm":
         if transport is None:
             raise RigSetupError("--vacuum arm needs a real arm connection")
-        return ArmSwitchVacuum(transport)
-    if kind in ("sim", "none"):
-        return SimVacuum()
-    raise RigSetupError(f"unknown vacuum spec {spec!r} (serial:PORT, arm or sim)")
+        vac = ArmSwitchVacuum(transport, duty=int(v.get("duty", 255)), **waits)
+    elif kind in ("sim", "none"):
+        vac = SimVacuum(sensor=False)
+    else:
+        raise RigSetupError(f"unknown vacuum spec {spec!r} (arm, relay:PORT, serial:PORT or sim)")
+    vac.release()
+    return vac
 
 
 def arm_mask(cam: BoardCamera, shape, tip_xyz, base_xy, shoulder_h: float, width_mm: float = 110.0) -> np.ndarray:
@@ -151,7 +164,7 @@ def build_live_rig(cfg: RigConfig, arm: str, vacuum: str, calib_dir: Path = CALI
     intr_path = calib_dir / "intrinsics.json"
     if camera and not intr_path.exists():
         raise RigSetupError(f"no camera calibration at {intr_path}: run `robotgammon rig camera` first")
-    transport, driver = connect_arm(arm)
+    transport, driver = connect_arm(arm, cfg)
     ctl = ArmController.from_config(cfg, driver)
     model_path = calib_dir / "arm_model.json"
     if model_path.exists():
@@ -163,7 +176,7 @@ def build_live_rig(cfg: RigConfig, arm: str, vacuum: str, calib_dir: Path = CALI
         import json
 
         ctl.gravity = GravityModel.from_dict(json.loads(grav.read_text()))
-    vac = connect_vacuum(vacuum, transport)
+    vac = connect_vacuum(vacuum, transport, cfg)
     manip = Manipulator(ctl, vac, geom)
     rig = LiveRig(cfg, geom, transport, driver, vac, ctl, manip, None, None)
     if not camera:

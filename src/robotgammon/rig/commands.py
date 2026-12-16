@@ -34,7 +34,8 @@ def add_rig_parser(sub) -> None:
 
     def common(p):
         p.add_argument("--arm", default="serial:/dev/ttyUSB0", help="serial:PORT, wifi:HOST or sim")
-        p.add_argument("--vacuum", default="arm", help="serial:PORT, arm or sim")
+        p.add_argument("--vacuum", default="arm",
+                       help="arm (its lamp socket), relay:PORT, serial:PORT (with a pressure sensor) or sim")
         p.add_argument("--config", default="configs/local.yaml", help="overrides on top of configs/rig.yaml")
         p.add_argument("--calib", default=str(CALIB_DIR))
 
