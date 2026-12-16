@@ -182,9 +182,10 @@ def test_puck_calibration_through_the_camera():
     start = geom.pose(Slot(Place.BAR, 0, 0, Color.WHITE)).xy()
     observe = puck_observer(rig, start)
     z = calibration_z(geom, rig.manip)
-    grid = calibration_grid(geom, 110.0, z=z, include_fixtures=False)
+    grid = calibration_grid(geom, 70.0, z=z, include_fixtures=False)
+    grid = grid[rng.permutation(len(grid))]
     model, run = calibrate(rig.ctl, observe, grid, candidates=calibration_grid(geom, 55.0, z=z, include_fixtures=False),
-                           extra=3)
+                           extra=6, geom=geom)
     assert len(run.commanded) >= len(grid) - 1
 
     raw = np.linalg.norm(np.array(run.observed) - np.array(run.commanded)[:, :2], axis=1)
