@@ -125,6 +125,47 @@ def test_transit_swings_round_the_base(rig):
     assert min(r) > 90.0
 
 
+def test_the_swing_is_one_smooth_move(rig):
+    ctl = rig.ctl
+    start, goal = np.array([60.0, -100.0, 60.0]), np.array([400.0, -95.0, 60.0])
+    ctl.move_to([start[0], start[1], 0.0], descend=False)
+    ctl.line(start, adapt=True)
+    sent = []
+    ctl.on_send.append(lambda cur, g: sent.append(cur.copy()))
+    try:
+        ctl.transit(goal, ctl.pitch_for(goal))
+    finally:
+        ctl.on_send.pop()
+    assert ctl.log[-1][0] == "swing"
+    assert sent[-1][:3] == pytest.approx(goal)
+    steps = np.linalg.norm(np.diff([s[:3] for s in sent], axis=0), axis=1)
+    assert steps.max() <= ctl.limits.v_max / ctl.limits.rate_hz * 1.1
+    # It speeds up once and slows down once: no stopping at corners on the way.
+    middle = steps[len(steps) // 4: -len(steps) // 4]
+    assert middle.min() > 0.5 * middle.max()
+
+
+def test_a_hand_stops_the_swing_half_way(rig):
+    ctl = rig.ctl
+    start, goal = np.array([60.0, -100.0, 60.0]), np.array([400.0, -95.0, 60.0])
+    ctl.move_to([start[0], start[1], 0.0], descend=False)
+    ctl.line(start, adapt=True)
+    looks = []
+
+    def is_clear(path):
+        looks.append(np.array(path))
+        return len(looks) not in (4, 5)  # somebody reaches in, and takes their hand away again
+
+    ctl.is_clear, n = is_clear, len(ctl.log)
+    try:
+        ctl.transit(goal, ctl.pitch_for(goal))
+    finally:
+        ctl.is_clear = None
+    assert [e[0] for e in ctl.log[n:]] == ["pause", "resume", "swing"]
+    assert ctl.current[:3] == pytest.approx(goal)
+    assert all(np.allclose(p[-1], goal[:2]) for p in looks)  # it always looked as far as where it's going
+
+
 def test_clear_of_keeps_off_a_crowding_neighbour():
     cd = 35.0
     slot = np.array([100.0, 100.0])

@@ -95,6 +95,7 @@ class ArmController:
     roll: float = 0.0  # where the wrist roll should be (the cup works at tool_roll)
     tool_roll: float = 0.0
     roll_rate: float = 2.0  # rad/s: a quarter turn of the gripper shouldn't be a whip
+    swing_rate: float = 1.0  # rad/s: the same for the base, when it swings the arm round
     # How far the cup leans outwards from the gripper's own axis, as it's mounted.
     cup_lean: float = 0.0
     jaw_hold: float = 3.14  # jaw angle while the cup works
@@ -406,14 +407,41 @@ class ArmController:
         # Interpolating the raw atan2 angles never crosses the +-pi cut behind the base,
         # so the swing goes round the front or the side, over the table.
         n = max(2, math.ceil(abs(th1 - th0) / math.radians(12)))
-        for i in range(1, n):
+        via = []  # angle, radius, height and pitch every 12 degrees or so
+        for i in range(n + 1):
             f = i / n
             th = th0 + f * (th1 - th0)
-            r = max(r0 + f * (r1 - r0), self.min_transit_radius)
+            r = r0 + f * (r1 - r0)
             z = a0[2] + f * (a1[2] - a0[2])
-            wp = self.mount.arm_to_board(np.array([r * math.cos(th), r * math.sin(th), z]))
-            self.line(wp, pitch=self._transit_pitch(wp, pitch), adapt=True)
-        self.line(goal, pitch=pitch, adapt=True)
+            if 0 < i < n:
+                r = max(r, self.min_transit_radius)
+            b = self._from_polar(th, r, z)
+            via.append([th, r, z, float(self.current[3]) if i == 0 else pitch if i == n else self._transit_pitch(b, pitch)])
+        self._swing(np.array(via))
+        self.log.append(("swing", tuple(np.round(self.current, 2))))
+
+    def _from_polar(self, th: float, r: float, z: float) -> np.ndarray:
+        return self.mount.arm_to_board(np.array([r * math.cos(th), r * math.sin(th), z]))
+
+    def _swing(self, via: np.ndarray) -> None:
+        """Stream (angle, radius, height, pitch) points round the base as one move, with
+        one start and one stop, so that whatever hangs from the cup isn't shaken at
+        every corner."""
+        self.turn_wrist()
+        d = np.diff(via, axis=0)
+        mean_r = (via[1:, 1] + via[:-1, 1]) / 2
+        along = np.sqrt((mean_r * d[:, 0]) ** 2 + d[:, 1] ** 2 + d[:, 2] ** 2)
+        # Close in, a modest tip speed is a fast turn of the base, and the rest of the arm
+        # comes round with it. So there it's the turning that sets the pace.
+        along = np.maximum(along, np.abs(d[:, 0]) / self.swing_rate * self.limits.v_max)
+        dist = np.concatenate([[0.0], np.cumsum(along)])
+        at = trapezoid_profile(dist[-1], self.limits.v_max, self.limits.a_max, self.limits.rate_hz) * dist[-1]
+        pts = np.column_stack([np.interp(at, dist, via[:, k]) for k in range(4)])
+        board = np.array([self._from_polar(*q[:3]) for q in pts])
+        for i, (p, q) in enumerate(zip(board, pts)):
+            if i == 0 or ((self.is_clear is not None or self.paused is not None) and i % 6 == 5):
+                self._check_clear(np.vstack([self.current[:2], board[i::5, :2], board[-1, :2]]))
+            self.send(p, float(q[3]), adapt=True)
 
     def _transit_pitch(self, p, wanted: float) -> float:
         a = self._arm_point(np.asarray(p, float))

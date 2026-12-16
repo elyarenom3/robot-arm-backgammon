@@ -110,7 +110,9 @@ cameras:
 
 safety:
   hand_dilation: 100.0     # pause the arm if a hand comes within this of the planned path
-  max_speed: 150.0         # mm/s in Cartesian moves
+  # mm/s between places. Slow on purpose while I get to know the arm. A checker takes about
+  # 12 s at this and 11 s at 300.
+  max_speed: 150.0
   descend_speed: 20.0
 
 learning:
