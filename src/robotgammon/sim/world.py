@@ -128,7 +128,7 @@ class SimWorld:
         self.cube = CubeObj(1, np.array([*geom.cube_pose("centre").xy(), 0.0]))
         self.held = None
         self.held_by = ""  # "cup" or "jaw"
-        self.held_offset = np.zeros(2)
+        self._held_offset, self._held_yaw = np.zeros(2), 0.0
         vac = cfg.get("vacuum") or {}
         self.vacuum = WorldVacuum(self, sensor, float(vac.get("grip_wait", 0.3)), float(vac.get("release_wait", 0.25)))
         # The stock gripper's jaw, for the learned dice skill: it grips a die between
@@ -224,6 +224,22 @@ class SimWorld:
             if all(np.linalg.norm(p - d.pos[:2]) > self.die_size * 1.5 for d in self.dice if d is not self.held):
                 return p
         return p
+
+    def _cup_yaw(self) -> float:
+        """Which way round the cup is: it turns with the arm's base."""
+        return self.arm.true_joints()["base"]
+
+    @property
+    def held_offset(self) -> np.ndarray:
+        """Where the middle of what I'm holding is, from the cup. Pick something up off
+        centre and it swings round the cup as the base turns."""
+        d = self._cup_yaw() - self._held_yaw
+        c, s = math.cos(d), math.sin(d)
+        return np.array([[c, -s], [s, c]]) @ self._held_offset
+
+    @held_offset.setter
+    def held_offset(self, xy) -> None:
+        self._held_offset, self._held_yaw = np.asarray(xy, float), self._cup_yaw()
 
     def cup_tilt(self) -> float:
         """How far off square the cup is to a level surface (radians)."""
