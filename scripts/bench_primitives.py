@@ -4,12 +4,14 @@ For each move I lay out a random position (sampled from random games, so hits, t
 and bear-offs all turn up) with the human's checkers put down a little crooked, roll,
 pick a random legal play for the robot, and let it do the play the way it does in a
 game: the camera says where each checker really is (the oracle, with 0.3 mm of
-noise), the arm picks it there and puts it where it belongs. Then I check against the
-simulator's ground truth:
+noise), the arm picks it there and puts it where it belongs, and since the cup can't feel
+whether it has one, the camera checks that too. Then I check against the simulator's
+ground truth:
 
   move done right   every checker picked up, and the table afterwards reads as the
                     position after the play, with nothing tipped over
   pick first try    the cup sealed on the first go
+  over-squashed     picks and places that pushed on past what the bellows can give
   place error       how far each placed checker really is from where I aimed (mm)
   time              per checker, in the simulated arm's own clock (the real arm's speed)
 
@@ -28,6 +30,7 @@ import numpy as np
 from robotgammon.core.moves import legal_plays
 from robotgammon.core.position import Color
 from robotgammon.core.sampling import random_positions
+from robotgammon.manip.confirm import PickConfirmer
 from robotgammon.manip.executor import Executor
 from robotgammon.manip.planner import plan_play
 from robotgammon.manip.primitives import ManipulationError
@@ -47,15 +50,19 @@ def main() -> None:
     ap.add_argument("--moves", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--sloppiness", type=float, default=1.5, help="mm, how carelessly the human's checkers sit")
+    ap.add_argument("--misses", type=float, default=0.0,
+                    help="share of grips that fail for no good reason (dust, a scratched checker)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
-    rig = build_sim_rig(seed=args.seed)
+    rig = build_sim_rig(seed=args.seed, p_miss=args.misses, fast=False)
     geom, world = rig.geom, rig.world
     me = geom.robot_color
     per = OraclePerception(world, geom, seed=args.seed)
     rng = random.Random(args.seed)
     world.hands = []
+    world.squashed.clear()
+    confirm = PickConfirmer(geom, per.board, rig.manip.park, per.hidden)
     moves = done_right = transfers = first_try = picked = 0
     errors: list[float] = []
     seconds: list[float] = []
@@ -75,7 +82,7 @@ def main() -> None:
         rig.ctl.park()
         plan = plan_play(white, black, me, play, geom)
         ex = Executor(rig.manip, lambda slot, color: per.locate(slot, color), verify_every=False,
-                      clock=lambda: rig.arm.clock)
+                      clock=lambda: rig.arm.clock, confirm=confirm)
         moves += 1
         try:
             ex.run(plan)
@@ -115,6 +122,10 @@ def main() -> None:
         print(f"| placed more than 4 mm off | {over4} |")
     if sec["n"]:
         print(f"| time per checker (real arm speed) | mean {sec['mean']:.1f} s, p95 {sec['p95']:.1f} s |")
+    hard = [x for x in world.squashed if x > 1.0]
+    print(f"| over-squashed by more than 1 mm | {len(hard)}{f', worst {max(hard):.1f} mm' if hard else ''} |")
+    print(f"| had to park to see whether a checker came along | {confirm.stats['parked']} of {confirm.stats['asked']} |")
+    print(f"| empty picks caught by the camera | {confirm.stats['missed']} |")
     if failures:
         print(f"\nfirst failures: {failures[:5]}")
     if args.out:
@@ -123,6 +134,7 @@ def main() -> None:
         out.write_text(json.dumps({"args": vars(args), "moves": moves, "done_right": done_right,
                                    "transfers": transfers, "first_try": first_try, "picked": picked,
                                    "place_error_mm": err, "over_4mm": over4, "seconds": sec,
+                                   "over_squashed_mm": world.squashed, "confirm": confirm.stats,
                                    "failures": failures}, indent=1))
         print(f"\nwrote {out}")
 
