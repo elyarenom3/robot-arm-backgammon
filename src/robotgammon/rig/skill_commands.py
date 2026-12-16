@@ -26,6 +26,10 @@ def _cfg(args):
     return cfg(args)
 
 
+CUP_IN_THE_WAY = ("note: with the suction cup on, the jaw can't get round a die (the cup hangs 15 to 20 mm past its tips). "
+                  "Take the cup off for this, or expect suction to do all the rolling")
+
+
 def _size(text: str) -> tuple[int, int]:
     h, w = (int(v) for v in text.lower().split("x"))
     return h, w
@@ -56,9 +60,12 @@ def _wait_for_dice(rig, n: int = 1, timeout: float = 10.0) -> list:
 def make_gated_roller(rig, policy_spec: str, size=(240, 320), device: str = "cpu", recorder=None, locate=None):
     """GatedDiceRoller for the live rig: the camera streams, the policy sees the dice
     corner of each new frame."""
+    from ..arm.driver import RoArmM3
     from ..learning import GatedDiceRoller, ScriptedJawPolicy
     from ..learning.recorder import DiceView
 
+    if isinstance(rig.driver, RoArmM3):
+        print(CUP_IN_THE_WAY)
     rig.table.start_stream()
     view = DiceView(rig.perception.cam, rig.geom, size=size)
     if policy_spec == "scripted":
@@ -133,7 +140,10 @@ def rig_record_dice(args: argparse.Namespace) -> int:
     size = _size(args.size)
     view = DiceView(rig.perception.cam, rig.geom, size=size)
     rec = LeRobotRecorder(root=args.out, repo_id=args.repo_id, images={"overhead": size})
+    print(CUP_IN_THE_WAY)
     if args.torque_off:
+        input("The motors go off now. The arm first folds itself up, over several seconds, and then goes limp: keep clear "
+              "until it stops, then hold it up. Press enter. ")
         rig.driver.torque(False)
     period = 1.0 / rig.ctl.limits.rate_hz
     try:
@@ -164,13 +174,14 @@ def rig_record_dice(args: argparse.Namespace) -> int:
     finally:
         rec.close()
         if args.torque_off:
+            input("Hold the arm up somewhere comfortable and press enter: the motors come back on. ")
             rig.driver.torque(True)
         rig.close()
     print(f"{rec.episodes} demos in {args.out}")
     return 0
 
 
-def add_skill_parsers(rsub, common) -> None:
+def add_skill_parsers(rsub, common, in_words=lambda f: f) -> None:
     rd = rsub.add_parser("record-dice", help="record teleoperated dice demos as a LeRobot dataset")
     common(rd)
     rd.add_argument("--episodes", type=int, default=60)
@@ -178,7 +189,7 @@ def add_skill_parsers(rsub, common) -> None:
     rd.add_argument("--repo-id", default="local/robotgammon-dice-teleop")
     rd.add_argument("--size", default="240x320", help="image height x width")
     rd.add_argument("--torque-off", action="store_true", help="motors off, so you can move the arm by hand")
-    rd.set_defaults(func=rig_record_dice)
+    rd.set_defaults(func=in_words(rig_record_dice))
 
     ds = rsub.add_parser("dice-skill", help="trials of a dice policy, with the suction fallback")
     common(ds)
@@ -189,7 +200,7 @@ def add_skill_parsers(rsub, common) -> None:
     ds.add_argument("--record", default=None, help="also keep the successful tries as a LeRobot dataset here")
     ds.add_argument("--repo-id", default="local/robotgammon-dice-policy")
     ds.add_argument("--out", default="runs/dice-skill")
-    ds.set_defaults(func=rig_dice_skill)
+    ds.set_defaults(func=in_words(rig_dice_skill))
 
 
 __all__ = ["add_skill_parsers", "make_gated_roller", "rig_dice_skill", "rig_record_dice"]

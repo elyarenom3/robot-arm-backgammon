@@ -4,12 +4,14 @@ perception, and the safety hook that pauses the arm when a hand gets near it.
 Calibration lives in one folder (calibration_data/ by default, ignored by git):
   intrinsics.json   camera matrix and distortion   (robotgammon rig camera)
   arm_model.json    affine + GP placement errors    (robotgammon rig arm)
-  gravity.json      optional sag model              (robotgammon rig arm --gravity)
+  gravity.json      how much the arm sags where     (robotgammon rig arm)
+  calibrated_with.json   the settings that was all measured with
+  tool.json         where the cup is                (scripts/measure_tool.py)
 The camera's pose is not stored: I solve it from the four corner markers every time
 the rig starts, so a nudged tripod costs nothing.
 
 Device specs on the command line:
-  --arm serial:/dev/ttyUSB0 | wifi:192.168.4.1 | sim
+  --arm serial:/dev/ttyUSB0 | auto | wifi:192.168.4.1 | sim      (auto: find the USB port)
   --vacuum arm | relay:/dev/ttyUSB1 | serial:/dev/ttyUSB1 | sim
            (the arm's lamp socket, a USB relay, or the Nano with the pressure sensor)
 """
@@ -27,36 +29,53 @@ from ..arm.gravity import GravityModel
 from ..arm.vacuum import ArmSwitchVacuum, RelayVacuum, SerialVacuum, SimVacuum, Vacuum
 from ..calibration.camera import BoardCamera, Intrinsics
 from ..calibration.fit import ErrorModel
+from ..calibration.puck import Puck
 from ..manip.primitives import Manipulator
-from .config import RigConfig
+from .camera import camera_settings, need_size
+from .config import RigConfig, RigSetupError
 from .geometry import BoardGeometry
 
 CALIB_DIR = Path("calibration_data")
-
-
-class RigSetupError(RuntimeError):
-    pass
 
 
 def connect_arm(spec: str, cfg: RigConfig | None = None):
     """(transport or None, driver) for an --arm spec. The config only matters to the
     simulated arm, which gets the hand it describes."""
     kind, _, where = spec.partition(":")
-    if kind == "serial":
-        from ..arm.transport import SerialTransport
+    if kind in ("serial", "auto"):
+        from ..arm.transport import SerialTransport, find_arm_port
 
-        t = SerialTransport(where)
-        return t, RoArmM3(t)
+        try:
+            where = where if where and where != "auto" else find_arm_port()
+            t = SerialTransport(where)
+        except (OSError, RuntimeError) as e:  # pyserial's errors are OSErrors
+            raise RigSetupError(f"I can't open the arm's port: {e}") from e
+        return t, _answering(t, where)
     if kind == "wifi":
         from ..arm.transport import WifiTransport
 
         t = WifiTransport(where)
-        return t, RoArmM3(t)
+        return t, _answering(t, where)
     if kind == "sim":
         from ..arm.sim import SimArm, SimArmParams
 
         return None, SimArm(SimArmParams() if cfg is None else SimArmParams.for_config(cfg))
-    raise RigSetupError(f"unknown arm spec {spec!r} (serial:PORT, wifi:HOST or sim)")
+    raise RigSetupError(f"unknown arm spec {spec!r} (serial:PORT, auto, wifi:HOST or sim)")
+
+
+def _answering(t, where: str, tries: int = 3) -> RoArmM3:
+    """The driver, once the arm has said something. Finding out now that it's the wrong
+    port beats finding out from the first command that does nothing."""
+    drv = RoArmM3(t)
+    for _ in range(tries):
+        try:
+            drv.feedback()
+            return drv
+        except TimeoutError:
+            continue
+    t.close()
+    raise RigSetupError(f"the arm isn't answering on that port ({where}). Is its 12 V supply on? Its board has two USB-C sockets and "
+                        "only one of them talks, and only one program at a time can use it")
 
 
 def connect_vacuum(spec: str, transport, cfg: RigConfig | None = None) -> Vacuum:
@@ -141,6 +160,7 @@ def locate_board(table, intr: Intrinsics, cfg: RigConfig, tries: int = 15) -> Bo
         img = table.capture()
         if img is None:
             continue
+        need_size(img, intr.size)
         cam = BoardCamera.from_markers(img, intr, layout, float(fid["marker_size"]))
         if cam is None:
             continue
@@ -151,7 +171,8 @@ def locate_board(table, intr: Intrinsics, cfg: RigConfig, tries: int = 15) -> Bo
         if i > tries // 2 and best is not None:
             return best
     if best is None:
-        raise RigSetupError("I can't see the corner markers. Is the camera pointing at the board?")
+        raise RigSetupError("I can't see the corner markers. Is the camera pointing at the board? "
+                            "`python scripts/camera_check.py` says what it sees")
     return best
 
 
@@ -181,9 +202,8 @@ def build_live_rig(cfg: RigConfig, arm: str, vacuum: str, calib_dir: Path = CALI
     rig = LiveRig(cfg, geom, transport, driver, vac, ctl, manip, None, None)
     if not camera:
         return rig
-    oc = cfg["cameras"]["overhead"]
-    rig.table = CameraTable(geom, manip, oc.get("device", 0), tuple(oc.get("resolution", (1920, 1080))),
-                            oc.get("exposure"))
+    cs = camera_settings(cfg)
+    rig.table = CameraTable(geom, manip, cs["device"], cs["size"], cs["exposure"], fourcc=cs["fourcc"])
     rig.intr = Intrinsics.load(intr_path)
     return attach_camera(rig, use_cnn=use_cnn)
 
@@ -203,6 +223,9 @@ def attach_camera(rig: LiveRig, use_cnn: bool = True, watch_hands: bool = True,
     ctl.park()
     rig.cam = locate_board(rig.table, rig.intr, rig.cfg)
     print(f"camera pose from {rig.cam.markers_used} markers, reprojection error {rig.cam.reproj_px:.2f} px")
+    if rig.cam.reproj_px > 0.0015 * rig.intr.size[0]:  # 3 px in a 1920-wide picture
+        print("That's a lot: a marker has moved, or it isn't where configs/rig.yaml says. `python scripts/camera_check.py` "
+              "can tell which")
     per = Perception(rig.geom, rig.cam, use_cnn=use_cnn)
     rig.perception = per
     if watch_hands:
@@ -245,32 +268,18 @@ def watch_for_hands(ctl, hands, cam: BoardCamera, capture, mask_seconds: float =
 
 
 # ---------------------------------------------------------------------- calibration on the real rig
-def puck_observer(rig: LiveRig, start_xy):
-    """observe(c) for the calibration procedure: carry a checker (the "puck") to c,
-    put it down, get out of the way, and ask the camera where it really landed. This
-    measures exactly what matters in a game (where placed checkers end up), whatever
-    the tool's tilt."""
-    geom, manip, ctl, per = rig.geom, rig.manip, rig.ctl, rig.perception
-    state = {"xy": np.asarray(start_xy, float)}
-    color = geom.robot_color
+def puck_observer(rig: LiveRig, start_xy) -> Puck:
+    """observe(c) for the calibration: carry a checker to c, get out of the way and ask the
+    camera where it landed. That's what matters in a game, whatever the tool's tilt."""
+    def look():
+        img = rig.table.capture()
+        if rig.ctl.is_clear is not None:
+            # A calm table becomes the hand watcher's reference, so that a quarter of an
+            # hour of slowly changing daylight doesn't turn into a hand.
+            rig.perception.hands.watch(img)
+        return rig.perception.detector.detect(img)
 
-    def observe(c):
-        if manip.pick(state["xy"], geom.ct) is False:
-            raise RigSetupError(f"lost the calibration puck near {np.round(state['xy'], 1)}")
-        manip.place(np.asarray(c[:2], float), geom.ct)
-        ctl.park()
-        dets = per.detector.detect(rig.table.capture())
-        near = [d for d in dets if d.color is color and np.hypot(d.x - c[0], d.y - c[1]) < geom.cd * 0.6]
-        if not near:
-            # Glare or a shadow: skip this point. The puck is still within a few mm of
-            # where I put it, which is close enough for the cup to find it again.
-            state["xy"] = np.asarray(c[:2], float)
-            return None
-        d = min(near, key=lambda d: np.hypot(d.x - c[0], d.y - c[1]))
-        state["xy"] = np.array([d.x, d.y])
-        return state["xy"].copy()
-
-    return observe
+    return Puck(rig.geom, rig.manip, look, start_xy)
 
 
 def calibration_z(geom: BoardGeometry, manip: Manipulator) -> float:
