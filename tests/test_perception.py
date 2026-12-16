@@ -270,3 +270,32 @@ def test_locate_corrects_for_stack_height(scene):
     xy = per.locate(slot, Color.WHITE)
     true = w.find_checker(slot, Color.WHITE)
     assert xy is not None and np.linalg.norm(xy - true.pos[:2]) < 2.5
+
+
+@needs_cv2
+def test_a_checker_is_where_its_top_is_not_its_near_wall():
+    """Off to the side the camera sees a checker's wall too, and on a black one the edge
+    that stands out there is the bottom rim. Taking that for the top pulls the checker
+    towards the camera, a few millimetres at the edges of the board."""
+    from robotgammon.perception.detect import CheckerDetector
+    from robotgammon.perception.render import Renderer
+    from robotgammon.sim.rig import build_sim_rig
+    from robotgammon.sim.world import Checker
+
+    rig = build_sim_rig(seed=0, calibrate_arm=False)
+    rig.ctl.park()
+    r = Renderer(rig.geom)
+    det = CheckerDetector(rig.geom, r.cam)
+    rng = np.random.default_rng(3)
+    eye = r.cam.center_board()[:2]
+    for color in (Color.WHITE, Color.BLACK):
+        out, off = [], []
+        for x, y in [(40, 40), (40, 180), (40, 330), (120, 60), (120, 330), (350, 60), (350, 320), (430, 40), (430, 180), (430, 330)]:
+            rig.world.checkers = [Checker(color, np.array([x + rng.uniform(-9, 9), y + rng.uniform(-9, 9), 0.0]))]
+            p = rig.world.checkers[0].pos[:2]
+            seen = min(([d.x, d.y] for d in det.detect(r.render(rig.world.snapshot(), rng=rng))), key=lambda q: np.hypot(*(q - p)))
+            away = (p - eye) / np.hypot(*(p - eye))
+            out.append(float((seen - p) @ away))
+            off.append(float(np.hypot(*(seen - p))))
+        assert abs(np.mean(out)) < 0.5, (color, out)
+        assert np.median(off) < 0.6, (color, off)

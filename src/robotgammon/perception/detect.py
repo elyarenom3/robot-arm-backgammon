@@ -126,37 +126,76 @@ class CheckerDetector:
                 kept.append((x, y, v))
         return kept
 
-    def _refine(self, mag: np.ndarray, gx: np.ndarray, gy: np.ndarray, x: float, y: float) -> tuple[float, float, float]:
+    def _refine(self, mag: np.ndarray, gx: np.ndarray, gy: np.ndarray, x: float, y: float,
+                rim_shift: np.ndarray | None = None) -> tuple[float, float, float]:
         """Sub-pixel centre from the edge maxima along rays, plus rim coverage: the share
         of rays that find a strong edge pointing (within ~25 degrees) along the ray.
-        Straight edges that merely touch the circle get few of those."""
-        pts, hits = [], 0
+        Straight edges that merely touch the circle get few of those.
+
+        rim_shift is how far (px) the checker's bottom rim looks shifted from its top one
+        here. On the side facing the camera I see the checker's wall, and when that's the
+        same colour as the top, the edge that stands out is the bottom rim, up to 5 mm
+        from where the top ends. So an edge on that side can be either rim, and I take
+        whichever reading makes the whole outline fit best."""
+        ring = self._ring
+        _, hit = self._rim(mag, gx, gy, np.array([x, y], float), self.r_px, 4.0)
+        cov = float(hit.mean())
+        ang = np.degrees(np.arctan2(ring[hit, 1], ring[hit, 0])) % 360 // 45
+        self._last_sectors = len(set(ang.astype(int)))
+        wall = np.zeros(len(ring)) if rim_shift is None else np.maximum(0.0, ring @ np.asarray(rim_shift, float))
+        best, best_cost = (float(x), float(y)), np.inf
+        for low in (np.zeros_like(wall), wall) if wall.max() > 1.0 else (np.zeros_like(wall),):
+            c, r, cost = np.array([x, y], float), self.r_px, np.inf
+            for reach in (6.0, 4.0, 3.0):
+                pts, hit = self._rim(mag, gx, gy, c, r + low, reach)
+                if hit.sum() < 12:
+                    cost = np.inf
+                    break
+                c, r, cost = self._fit_outline(pts[hit], low[hit], c, r)
+                cost = (cost * hit.sum() + 4.5**2 * (~hit).sum()) / len(hit)  # a missing edge is a bad edge
+            if cost < best_cost and np.hypot(c[0] - x, c[1] - y) < 10.0:
+                best, best_cost = (float(c[0]), float(c[1])), cost
+        return best[0], best[1], cov
+
+    def _fit_outline(self, p: np.ndarray, low: np.ndarray, c: np.ndarray, r: float) -> tuple[np.ndarray, float, float]:
+        """A circle through the points p, give or take the ones that aren't rim. `low` is how
+        much further out each point should be for being on the bottom rim."""
+        for width in (12.0, 9.0, 6.0, 4.5, 4.5, 4.5):  # px; edges further off than this don't count
+            d = p - c
+            dist = np.linalg.norm(d, axis=1) + 1e-9
+            off = dist - r - low
+            w = np.where(np.abs(off) < width, (1 - (off / width) ** 2) ** 2, 0.0)
+            j = np.column_stack([d / dist[:, None], np.ones(len(p))])
+            # I know the radius, to a pixel or so (blur and shadows move every edge a bit).
+            a = j.T @ (j * w[:, None]) + np.diag([1e-3, 1e-3, 4.0])
+            step = np.linalg.solve(a, j.T @ (w * off) - np.array([0.0, 0.0, 4.0 * (r - self.r_px)]))
+            c, r = c + step[:2], r + float(step[2])
+        off = np.minimum(np.abs(np.linalg.norm(p - c, axis=1) - r - low), 4.5)
+        return c, r, float((off**2).mean())
+
+    def _rim(self, mag, gx, gy, c: np.ndarray, radius, reach: float) -> tuple[np.ndarray, np.ndarray]:
+        """The strongest edge along each ray from c within `reach` px of `radius` (one for
+        all rays, or one each), and whether it's really a rim (strong, and across the ray)."""
         h, w = mag.shape
-        cos_tol = np.cos(np.radians(25))
-        for dx, dy in self._ring:
-            best, best_r, best_p = 0.0, None, None
-            for r in np.arange(self.r_px - 4, self.r_px + 4.01, 0.5):
-                px, py = int(round(x + dx * r)), int(round(y + dy * r))
-                if 0 <= px < w and 0 <= py < h and mag[py, px] > best:
-                    best, best_r, best_p = mag[py, px], r, (px, py)
-            if best_r is None or best <= self.p.edge_thresh * 3:
-                continue
-            g = np.array([gx[best_p[1], best_p[0]], gy[best_p[1], best_p[0]]]) / (best + 1e-6)
-            if abs(g[0] * dx + g[1] * dy) >= cos_tol:
-                hits += 1
-                pts.append((x + dx * best_r, y + dy * best_r))
-        cov = hits / len(self._ring)
-        self._last_sectors = len({int(np.degrees(np.arctan2(py - y, px - x)) % 360 // 45) for px, py in pts})
-        if len(pts) >= 12:
-            p = np.array(pts)
-            # algebraic circle fit
-            a = np.column_stack([2 * p[:, 0], 2 * p[:, 1], np.ones(len(p))])
-            b = (p**2).sum(1)
-            sol, *_ = np.linalg.lstsq(a, b, rcond=None)
-            cx, cy = sol[0], sol[1]
-            if np.hypot(cx - x, cy - y) < 5:
-                return float(cx), float(cy), cov
-        return float(x), float(y), cov
+        r = np.broadcast_to(radius, len(self._ring))[:, None] + np.arange(-reach, reach + 0.01, 0.5)
+        p = c + self._ring[:, None, :] * r[:, :, None]
+        ix = np.round(p).astype(int)
+        inside = (ix[..., 0] >= 0) & (ix[..., 0] < w) & (ix[..., 1] >= 0) & (ix[..., 1] < h)
+        u, v = np.clip(ix[..., 0], 0, w - 1), np.clip(ix[..., 1], 0, h - 1)
+        m = np.where(inside, mag[v, u], 0.0)
+        n, k = np.arange(len(m)), m.argmax(1)
+        best, u, v = m[n, k], u[n, k], v[n, k]
+        along = np.abs(gx[v, u] * self._ring[:, 0] + gy[v, u] * self._ring[:, 1]) / (best + 1e-6)
+        return p[n, k], (best > self.p.edge_thresh * 3) & (along >= np.cos(np.radians(25)))
+
+    def _rim_shift(self, rect: Rectifier, x: float, y: float) -> np.ndarray:
+        """How far the bottom rim of a checker at this pixel looks shifted from its top rim
+        in the rectified picture (px): towards the point under the camera."""
+        eye = self.cam.center_board()
+        xy = rect.px_to_board([[x, y]])[0]
+        away = (xy - eye[:2]) * self.geom.ct / max(float(eye[2]), 1.0)
+        a, b = rect.board_to_px([xy, xy - away])
+        return np.asarray(b - a, float)
 
     def detect_rectified(self, img: np.ndarray, rect: Rectifier) -> list[Detection]:
         lab = cv2.cvtColor(img, cv2.COLOR_BGR2Lab).astype(np.float32)
@@ -165,7 +204,7 @@ class CheckerDetector:
         r_in = int(self.r_px * 0.5)
         ring_out = self._ring * self.r_px * 1.25
         for x, y, _ in self._peaks(acc):
-            cx, cy, cov = self._refine(mag, gx, gy, x, y)
+            cx, cy, cov = self._refine(mag, gx, gy, x, y, self._rim_shift(rect, x, y))
             x0, x1 = int(cx - r_in), int(cx + r_in)
             y0, y1 = int(cy - r_in), int(cy + r_in)
             if x0 < 0 or y0 < 0 or x1 >= img.shape[1] or y1 >= img.shape[0]:
