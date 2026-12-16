@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover
 
 class HandWatcher:
     def __init__(self, cam: BoardCamera, dilation: float = 100.0, hand_height: float = 60.0,
-                 thresh: float = 40.0, min_area_mm2: float = 3000.0, scale: float = 0.5,
+                 thresh: float = 40.0, min_area_mm2: float = 3000.0, scale: float | None = None,
                  min_area_px: float | None = None):
         self.cam = cam
         self.dilation = dilation
@@ -40,7 +40,9 @@ class HandWatcher:
         self.thresh = thresh
         self._scale_px_per_mm = self._px_per_mm()
         self.min_area_px = min_area_px if min_area_px is not None else min_area_mm2 * self._scale_px_per_mm ** 2
-        self.scale = scale
+        # I look for hands in a small copy of the picture, about 2 mm to a pixel whatever
+        # the camera: a hand is big, and this runs five times a second while the arm moves.
+        self.scale = scale if scale is not None else min(1.0, 0.5 / self._scale_px_per_mm)
         self.background: np.ndarray | None = None
         self._prev: np.ndarray | None = None
         self._still = 0
