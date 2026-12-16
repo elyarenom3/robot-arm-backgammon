@@ -25,6 +25,7 @@ setup(
     entry_points={
         "console_scripts": [
             "roarm_driver = robotgammon_ros.driver_node:main",
+            "overhead_camera = robotgammon_ros.camera_node:main",
             "sim_rig = robotgammon_ros.sim_node:main",
             "game = robotgammon_ros.game_node:main",
             "side_screen = robotgammon_ros.screen_node:main",

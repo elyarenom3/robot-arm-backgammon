@@ -3,7 +3,7 @@
 <package format="3">
   <name>robotgammon_ros</name>
   <version>0.1.0</version>
-  <description>ROS 2 nodes for the backgammon robot: arm driver, simulator, game manager, side screen, voice.</description>
+  <description>ROS 2 nodes for the backgammon robot: arm driver, camera, simulator, game manager, side screen, voice.</description>
   <maintainer email="elyarenom3@users.noreply.github.com">elyarenom3</maintainer>
   <license>TBD</license>
 
