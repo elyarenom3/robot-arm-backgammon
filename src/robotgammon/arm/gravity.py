@@ -22,6 +22,10 @@ from .kinematics import ArmKinematics
 @dataclass
 class GravityModel:
     coef: np.ndarray = field(default_factory=lambda: np.zeros(4))  # [elbow, wrist, tip, constant]
+    # About the fit itself, when I've just made one (mm): what's left over, and how much
+    # more the arm sags at its worst than at its best.
+    residual: float = 0.0
+    spread: float = 0.0
 
     def features(self, kin: ArmKinematics, x: float, y: float, z: float, pitch: float) -> np.ndarray | None:
         j = kin.ik(x, y, z, pitch)
