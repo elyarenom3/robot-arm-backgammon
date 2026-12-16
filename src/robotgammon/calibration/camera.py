@@ -75,6 +75,8 @@ def calibrate_charuco(images: list[np.ndarray], board, min_corners: int = 8) -> 
     objs, imgs, size = [], [], None
     for img in images:
         gray = img if img.ndim == 2 else c.cvtColor(img, c.COLOR_BGR2GRAY)
+        if size is not None and size != (gray.shape[1], gray.shape[0]):
+            raise ValueError(f"the photos are different sizes ({size} and {(gray.shape[1], gray.shape[0])})")
         size = (gray.shape[1], gray.shape[0])
         ch_corners, ch_ids, _, _ = det.detectBoard(gray)
         if ch_ids is None or len(ch_ids) < min_corners:

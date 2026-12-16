@@ -263,6 +263,9 @@ class _FakeCap:
         self.released = False
         self.stalled = False
 
+    def isOpened(self):
+        return True
+
     def set(self, *_):
         return True
 

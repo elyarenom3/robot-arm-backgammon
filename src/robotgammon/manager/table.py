@@ -53,22 +53,13 @@ class CameraTable(Table):
     """The real rig: an OpenCV camera and a Manipulator on the real arm."""
 
     def __init__(self, geom: BoardGeometry, manip: Manipulator, device: int | str = 0,
-                 resolution: tuple[int, int] = (1920, 1080), exposure: float | None = None, warmup: int = 5):
-        import cv2
+                 resolution: tuple[int, int] = (1920, 1080), exposure: float | None = None, warmup: int = 5,
+                 fourcc: str | None = "MJPG"):
+        from ..rig.camera import open_camera
 
         self.geom = geom
         self.manip = manip
-        self.cap = cv2.VideoCapture(device)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resolution[1])
-        # Auto exposure and autofocus wander between frames and wreck the colour model,
-        # so I pin them when the camera lets me.
-        self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
-        if exposure is not None:
-            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)
-            self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
-        for _ in range(warmup):
-            self.cap.read()
+        self.cap = open_camera(device, resolution, fourcc, exposure, warmup)
         self._stream = None
 
     def start_stream(self) -> None:

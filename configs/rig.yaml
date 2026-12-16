@@ -99,6 +99,7 @@ cameras:
   overhead:
     device: 0
     resolution: [1920, 1080]
+    fourcc: MJPG           # compressed pictures: the big sizes don't fit down USB 2 otherwise
     height_above_board: 700.0
     exposure: -6
     focus: 0
