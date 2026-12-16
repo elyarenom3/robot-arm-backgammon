@@ -47,13 +47,19 @@ rather than guessing), with a classical pip-counting reader as backup.
 own weight and every joint has a bit of slop, so "go to x, y" lands a millimetre or
 three off, differently in different places. Checkers are 35 mm across and a crowded
 point leaves very little room. So the arm calibrates itself against the camera: it carries
-a checker to a grid of spots, looks where each one really landed, and fits an affine
-model plus a Gaussian-process map of what's left over. It then aims off by however
-much it's going to miss. In simulation that took a 1.6 mm median error down to about
-1 mm, and the real thing gets measured as soon as the arm is clamped down. It also
-approaches every spot the same way (so the slop always settles the same side), swings
-round its own base instead of reaching through it, and checks that every checker
-actually landed where it meant it to.
+a checker to a grid of spots, looks where each one really landed, and fits a
+Gaussian-process map of how far off it goes where. It then aims off by however
+much it's going to miss. In simulation that takes a median error of about 2 mm down to
+between 0.6 and 0.9 mm, and the real thing gets measured as soon as the arm is clamped
+down. It also approaches every spot the same way (so the slop always settles the same
+side) and swings round its own base instead of reaching through it.
+
+The hand is a little pump, a valve and a 10 mm bellows cup stuck to the side of the
+gripper, all on the arm's own lamp socket. Switch the lamp on and it grips, switch it off
+and it lets go. It picks up checkers and dice alike. What it can't do is feel whether it
+has hold of anything, so the camera does that job: after every checker the robot looks
+whether it arrived, and if the cup came up empty it goes back, presses a bit deeper and
+tries again.
 
  A side screen (a web page, so any tablet or laptop on the network
 works) shows the board, the dice, what the robot thinks of its options, and big
@@ -91,22 +97,33 @@ simulated game.
 What I'm using:
 
 - Waveshare RoArm-M3 (USB serial or its own Wi-Fi), clamped to the table
-- a small vacuum pump, solenoid valve and pressure sensor on a microcontroller
-  ([wiring](hardware/wiring.md), [firmware](hardware/firmware/vacuum)), feeding a 15 mm
-  bellows suction cup
-- an overhead USB camera, 1080p, on a stand looking straight down
+- a 12 V pump and a 3-way valve, plugged into the arm's lamp socket, and a 10 mm bellows
+  suction cup on the gripper's fixed jaw ([wiring](hardware/wiring.md),
+  [putting it together](hardware/README.md#the-hand))
+- an overhead camera on a stand, looking straight down: a phone will do, or a USB camera
 - an ordinary board (37 mm points) with four ArUco markers on its corners
 - a printed dice tower and dice tray beside the arm, and a printed tray for its
   borne-off checkers ([hardware](hardware/README.md), with the full parts list)
 - flat-pipped casino dice (suction cups and drilled pips don't get on)
 
-Then calibrate once and play:
+First the things that only need doing once, when the hand goes on and the camera goes up.
+My numbers go into `configs/local.yaml`, on top of [configs/rig.yaml](configs/rig.yaml):
 
 ```bash
-robotgammon rig sheets                  # corner markers and the ChArUco board, to print
-robotgammon rig camera --capture 20     # wave the ChArUco board under the camera
+python scripts/suction_test.py cycles 30                    # can the arm's socket carry the pump?
+python scripts/measure_tool.py --write configs/local.yaml   # touch a dot six ways: where is the cup?
+python scripts/jog.py                                       # drive the cup by typing: how high is the board?
+robotgammon rig sheets                                      # corner markers and the ChArUco board, to print
+python scripts/camera_check.py --watch                      # which way to move the camera
+robotgammon rig camera --capture 20                         # wave the ChArUco board under it
+robotgammon rig settings                                    # do all those numbers make sense together?
+```
+
+Then calibrate and play:
+
+```bash
 robotgammon rig arm                     # the arm calibrates itself with a checker
-robotgammon rig check                   # quick accuracy check (refit if it's drifted)
+robotgammon rig check                   # quick accuracy check (run rig arm again if it's drifted)
 robotgammon rig play --length 5         # a 5-point match
 ```
 
@@ -123,8 +140,8 @@ often the dice landed cocked, how often somebody had to step in and how long bet
 those, a chi-square test on every die the tower has produced, and your PR per game
 with your worst moves.
 
-If you fit the arm's own jaw, it can also learn to roll its dice by imitation, with
-suction as the safety net: [docs/dice-skill.md](docs/dice-skill.md).
+With the cup off and the arm's own jaw free, it can also learn to roll its dice by
+imitation: [docs/dice-skill.md](docs/dice-skill.md).
 
 ## How good is it, so far
 
@@ -233,6 +250,7 @@ src/robotgammon/
   td/           my self-play trainer and its net
   arm/          RoArm-M3 protocol and driver, kinematics, motion, sag model, simulated arm, vacuum
   calibration/  camera calibration, the arm's error model, the calibration routine
+  bench/        setting up the hand and the camera: what the scripts for that are made of
   manip/        turning a move into picks and places, and checking each one
   perception/   board finder, checker detector, dice and cube readers, hand watcher, board-state estimator, renderer
   manager/      the game itself: whose turn, what to watch for, when to ask for help
@@ -243,9 +261,9 @@ src/robotgammon/
   learning/     the learned dice skill, its safety gate, and LeRobot datasets
 ros2/           the ROS 2 nodes (they wrap the above; nothing above imports ROS)
 docs/           longer write-ups (rolling dice by imitation)
-scripts/        training the TD net and the dice CNN, fitting the camera's confusion model, benchmarks, rendering the parts
+scripts/        setting up the hand and the camera, training the TD net and the dice CNN, benchmarks, rendering the parts
 configs/        rig.yaml: board size, where everything sits, the arm's mount
-hardware/       printed parts (OpenSCAD), parts list, wiring, vacuum controller firmware
+hardware/       the hand, printed parts (OpenSCAD), parts list, wiring
 ```
 
 ## Status

@@ -2,9 +2,16 @@
 
 The robot rolls its dice with suction: it finds a die in the tray, sucks it up, and
 drops it down the tower. That works, and it's what plays games. This is the side
-project: swap the suction cup for the RoArm-M3's own parallel jaw, show it how to pick
+project: use the RoArm-M3's own jaw instead, show it how to pick
 a die up and drop it in the tower 60 to 100 times, and see whether a learned policy
 (ACT, then SmolVLA) can do it as well as my script.
+
+The jaw and the cup can't both have a go at the moment. The cup is clipped to the fixed
+jaw and hangs 15 to 20 mm past its tip, so it touches the die before the jaw can get round
+it. Until I find a way to fold it out of the way, demos and trials mean taking the clip
+off, and then there's no suction to fall back on either: on the real arm `--vacuum sim`
+keeps the gate from waiting for it, and a failed try just counts as failed. In the
+simulator the two can share a gripper, which is where the numbers below come from.
 
 Two rules I set up front:
 
