@@ -10,10 +10,11 @@ How each side's turn works physically:
 
 Robot's turn
   1. cube: the engine decides; if I double, I slide the cube to the human and ask;
-  2. roll: I pick both dice out of the tray and drop them down the tower, then read
-     them (cocked or unreadable means roll again);
+  2. roll: I pick both dice out of the tray and drop them down the tower, look whether
+     either stayed behind, then read them (cocked or unreadable means roll again);
   3. move: the engine picks the play, the planner turns it into transfers, and I pick
-     each checker where the camera saw it at the start of the turn;
+     each checker where the camera saw it at the start of the turn. The cup can't feel
+     whether it has one, so after each transfer I check that its spot is empty;
   4. check: I park out of the way, look once, and fix anything placed badly.
 
 Human's turn
@@ -43,6 +44,7 @@ from ..core.moves import Play
 from ..core.notation import format_play
 from ..core.position import INITIAL_SIDE, Color, Position
 from ..engine.base import Engine
+from ..manip.confirm import PickConfirmer, seen_at
 from ..manip.executor import Executor, clear_of
 from ..manip.planner import plan_play
 from ..manip.primitives import ManipulationError
@@ -83,6 +85,7 @@ class ManagerConfig:
     ask_after_static: int = 12  # still frames without a confident move before asking
     prior_temperature: float = 0.15
     place_tol: float = 3.0
+    die_moved: float = 8.0  # a die closer than this to where it was hasn't been thrown
     frame_interval: float = 0.0  # seconds between polls on the real rig
 
 
@@ -282,13 +285,13 @@ class GameManager:
                 continue
             self.emit("robot_rolling")
             with _timed(self.clock, stats, "roll"):
-                n = self.table.robot_roll(list(self.dice_xy))
-                # Out of the camera's way before I look: the arm finishes over the tray,
-                # right where the dice land. Left there, it hid them from me, and when I
-                # had no move it hid your next roll too, since nothing else moved it.
-                self.table.park()
-                if n < 2:
-                    self.ask_for_help("I couldn't get hold of a die. Could you drop both down the tower for me and press done?")
+                thrown = self._throw(list(self.dice_xy))
+            if not thrown:
+                self.ask_for_help("I couldn't get hold of a die. Could you drop both down the tower for me and press done?")
+            elif not self._both_in_tray():
+                self.ask_for_help("I've lost a die somewhere. Could you put both in the tray and press done?")
+                self.dice_xy = []
+                continue  # neither of us rolled those, so I roll again
             try:
                 with _timed(self.clock, stats, "read"):
                     return self.read_dice("robot")
@@ -303,6 +306,29 @@ class GameManager:
             return self.read_dice("robot")
         except _Cocked:
             return self._ask_dice()
+
+    def _throw(self, dice_xy: list, tries: int = 3) -> bool:
+        """Both dice down the tower. True once neither is where it was.
+
+        I may not have felt a die staying behind, and reading last turn's number off it
+        would be cheating, so I look. A die that's still (nearly) where it lay wasn't
+        thrown, whatever it shows, and only that one goes again."""
+        todo = list(dice_xy)
+        for _ in range(tries):
+            n = self.table.robot_roll(todo)
+            # Out of the camera's way before I look: the arm finishes over the tray,
+            # right where the dice land. Left there, it hid them from me, and when I
+            # had no move it hid your next roll too, since nothing else moved it.
+            self.table.park()
+            now = [d.xy for d in self.per.dice(self._frame()).dice]
+            left = [p for p in now if any(math.dist(p, q) < self.cfg.die_moved for q in todo)]
+            if not left:
+                return n >= len(todo)
+            todo = left
+        return False
+
+    def _both_in_tray(self, looks: int = 4) -> bool:
+        return any(len(self.per.dice(self._frame()).dice) >= 2 for _ in range(looks))
 
     # ------------------------------------------------------------------ opening
     def opening(self) -> None:
@@ -368,7 +394,9 @@ class GameManager:
         self.emit("robot_moving", play=text, transfers=len(transfers))
         executor = Executor(self.table.manip, lambda slot, color: self.per.locate(slot, color, start_view),
                             place_tol=self.cfg.place_tol, verify_every=False,
-                            place_adjust=self._placement_adjuster(start_view), clock=self.clock)
+                            place_adjust=self._placement_adjuster(start_view), clock=self.clock,
+                            confirm=PickConfirmer(self.geom, lambda: self.per.board(self._frame()),
+                                                  self.table.park, self.per.hidden))
         results = []
         try:
             try:
@@ -442,10 +470,15 @@ class GameManager:
             if not bad:
                 break
             for t, seen, target in bad:
-                if seen is None:
-                    continue
                 pose = self.geom.pose(t.dst)
-                if self.table.manip.pick(seen, pose.z) is not False:
+                z = pose.z
+                if seen is None:
+                    # Not where I put it. Perhaps I never picked it up in the first place.
+                    src = self.geom.pose(t.src)
+                    if src.z > self.geom.ct + 0.5 or not seen_at(view, src.xy(), t.color, 0.4 * self.geom.cd):
+                        continue
+                    seen, z = self.per.locate(t.src, t.color, view), src.z
+                if self.table.manip.pick(seen, z) is not False:
                     self.table.manip.place(target, pose.z)
                     corrections += 1
             self.table.park()
@@ -464,9 +497,7 @@ class GameManager:
         g.double()
         value = g.cube.value * 2
         self.emit("double", by="robot", value=value)
-        moved = self.table.move_cube(self.cube_where, "human")
-        if moved:
-            self.cube_where = "human"
+        self._slide_cube("human")
         ans = self.io.ask(f"I double to {value}. Take or drop?", ["take", "drop"])
         if ans == "take":
             g.take()
@@ -477,6 +508,19 @@ class GameManager:
         self.say("Fair enough. That one's mine.")
         self.emit("drop", by="human")
         return True
+
+    def _slide_cube(self, to: str) -> None:
+        """Move the cube over, going by where the camera sees it, and make sure it went."""
+        for attempt in range(3):
+            c = self.per.cube(self._frame())
+            if (c is not None and c.where == to) or (c is None and attempt):
+                break  # it's there (or I can't see it, and take my word for it)
+            if attempt == 2:
+                self.ask_for_help("I can't get hold of the cube. Could you slide it over to your side and press done?")
+                break
+            self.table.move_cube(self.cube_where, to, None if c is None or c.where == "unknown" else c.xy)
+            self.table.park()
+        self.cube_where = to
 
     # ------------------------------------------------------------------ human's turn
     def human_turn(self) -> None:

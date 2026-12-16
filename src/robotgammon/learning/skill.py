@@ -19,6 +19,10 @@ runs on a short leash:
 Every attempt is logged, so the learned success rate and the fallback rate can be
 reported separately (they'd better be, or the numbers mean nothing).
 
+The catch with my hand as it is now: the suction cup hangs 15 to 20 mm past the jaw tips,
+so on the real arm the jaw can't get far enough round a 19 mm die to hold it. With the cup
+on, this is something for the simulator (where the jaw grips at the tool point).
+
 State and action are the same six numbers, in the board frame:
     x, y, z (mm, tool point), pitch (rad), roll (rad), gripper (rad, 1.08 open .. 3.14 shut)
 The state is what the arm reports; the action is where to go next.
@@ -96,10 +100,10 @@ class ScriptedJawPolicy:
         # the tower with that clear of the rim, then go down into the funnel to let go.
         top = m.z + self.die_size / 2 + self.clearance
         drop = m.z + self.drop_above
-        pitch = math.pi / 2
+        pitch, roll = math.pi / 2, float(state[4])  # the wrist stays turned the way it is
 
         def wp(x, y, z, g, hold=0, tol=None):
-            return np.array([x, y, z, pitch, 0.0, g]), hold, tol or self.settle_tol
+            return np.array([x, y, z, pitch, roll, g]), hold, tol or self.settle_tol
 
         self.plan = [
             wp(state[0], state[1], max(float(state[2]), self.hover), JAW_OPEN),
@@ -111,7 +115,7 @@ class ScriptedJawPolicy:
             wp(m.x, m.y, drop, JAW_SHUT, hold=3),
             wp(m.x, m.y, drop, JAW_OPEN, hold=8),
         ]
-        self.last = np.array([state[0], state[1], state[2], pitch, 0.0, state[5]], float)
+        self.last = np.array([state[0], state[1], state[2], pitch, roll, state[5]], float)
 
     def act(self, obs: dict) -> np.ndarray:
         state = np.asarray(obs["observation.state"], float)
@@ -223,7 +227,7 @@ class GatedDiceRoller:
         """Told to shut, but stopped short: something's between the jaws."""
         if jaw_cmd < 2.5:
             return False
-        stopped_short = fb.joints[5] <= min(jaw_cmd, JAW_SHUT) - self.grip_margin
+        stopped_short = fb.joints[5] <= min(jaw_cmd, self.m.ctl.jaw_hold) - self.grip_margin
         if self.load_min is not None and fb.loads:
             return stopped_short and abs(fb.load.get("gripper", 0.0)) >= self.load_min
         return stopped_short
@@ -246,7 +250,7 @@ class GatedDiceRoller:
         # Near the top of its reach (over the tower) the arm can't keep the tool
         # straight down once the sag compensation is added: tilt it as little as works.
         a[3] = ctl._transit_pitch(a[:3], float(a[3]))
-        a[5] = float(np.clip(a[5], 1.08, JAW_SHUT))
+        a[5] = float(np.clip(a[5], 1.08, ctl.jaw_hold))
         return a
 
     def _attempt(self, xy: np.ndarray) -> SkillAttempt:
@@ -259,7 +263,7 @@ class GatedDiceRoller:
         period = 1.0 / self.rate_hz
         t0 = time.monotonic()
         steps, grasped_at, was_holding = 0, None, False
-        jaw_cmd = JAW_SHUT
+        jaw_cmd = ctl.jaw_hold
         outcome = "timeout"
         state = None
         try:
@@ -309,10 +313,11 @@ class GatedDiceRoller:
 
     # ------------------------------------------------------------------ cleaning up
     def _shut_jaw(self) -> None:
-        """The suction moves expect the jaw shut (the cup must be the lowest thing)."""
+        """The suction moves expect the jaw shut (the cup must be the lowest thing) and
+        the wrist turned to where the cup's position was measured."""
         ctl = self.m.ctl
-        ctl.roll = 0.0
-        ctl.send(ctl.current[:3], float(ctl.current[3]), gripper=JAW_SHUT, adapt=True)
+        ctl.roll = ctl.tool_roll
+        ctl.send(ctl.current[:3], float(ctl.current[3]), gripper=ctl.jaw_hold, adapt=True)
 
     def _back_off(self, state, holding: bool) -> None:
         ctl = self.m.ctl
@@ -336,9 +341,18 @@ class GatedDiceRoller:
 
     def _fallback(self, xy) -> bool:
         for _ in range(2):
-            if self.m.pick(xy, self.die_size) is not False:
-                self.m.drop_in_tower()
-                return True
+            ok = self.m.pick(xy, self.die_size)
+            if ok is False:
+                continue
+            self.m.drop_in_tower()
+            if ok is None and self.locate is not None:
+                # The cup couldn't say whether it had the die, so look whether it's gone.
+                self.m.park()
+                left = [p for p in self.locate() or [] if np.hypot(p[0] - xy[0], p[1] - xy[1]) < 8.0]
+                if left:
+                    xy = np.asarray(left[0], float)
+                    continue
+            return True
         return False
 
 

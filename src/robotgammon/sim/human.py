@@ -90,6 +90,9 @@ class SimHuman:
         if "dice" in q and "say" in q:
             v = sorted(d.value for d in self.world.dice)
             return f"{v[0]}{v[1]}"
+        if "cube" in q and "done" in options:
+            self.world.cube.pos = np.array([*self.geom.cube_pose("human").xy(), 0.0])
+            return "done"
         if "tower" in q:
             self.world.human_roll()
             return "done"
