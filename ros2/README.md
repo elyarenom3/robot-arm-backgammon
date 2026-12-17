@@ -125,15 +125,15 @@ YAML file those drivers read.
 - The whole graph has been run end to end in the container on the simulator, robot
   against simulated human, over the topics above. There the simulated arm moves three
   times as fast as the real one (`speedup:=3`) and the rendered camera runs at 8 fps.
-  The last full game: 44 turns in 13.5 minutes, 42 checkers moved by the arm, every one
-  picked up first time and landing 0.8 mm off on average, all 22 of the human's moves
-  read right first time, and nobody asked for help. A robot turn took 31 s on average
-  and 46 s at worst. Even with the arm at triple speed, that's only level with the
-  plain simulator at real speed. I haven't pinned down all of the difference yet. My
-  best guess is the waits: before every switch of the vacuum I wait for the arm to
-  confirm it has applied every setpoint, and that confirmation comes with its
-  feedback, 15 times a second (and in the simulator, between rendering frames).
-  `robotgammon report runs/ros-sim` prints the full numbers for a run.
+  The last full game took 14 minutes: 54 checkers moved by the arm, every one picked up
+  first time and landing 0.8 mm off on average, all 14 of the human's moves read right
+  with no questions, and nobody asked for help. A robot turn took 32 s on average and
+  47 s at worst. The plain simulator takes 56 s at the real arm's speed, so triple speed
+  doesn't buy a third of the time. Some of a turn is waiting whatever the arm does (for
+  the suction, the camera and the dice to settle), and before every switch of the vacuum
+  I wait for the arm to confirm it has applied every setpoint, which comes with its
+  feedback, 15 times a second. `robotgammon report runs/ros-sim` prints the full numbers
+  for a run.
 - Getting there found a few things. The game node used to run a four-thread executor,
   and since all its callbacks were in the node's default group, which runs one at a
   time, it spun flat out rebuilding its wait set whenever one was queued. That took
