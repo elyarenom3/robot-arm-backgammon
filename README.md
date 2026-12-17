@@ -80,6 +80,8 @@ in the games I've run.
 ## Try it without a robot
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate             # in every new terminal, or Python won't find numpy and friends
 pip install -e '.[dev]'
 
 robotgammon play                      # play the engine in the terminal
@@ -87,6 +89,11 @@ robotgammon sim --ui                  # watch the robot play a simulated human; 
 robotgammon report runs/sim           # how that went: arm, camera, dice, help needed, your PR
 robotgammon duel gnubg:0 heuristic    # engines against each other, with paired dice
 ```
+
+If `robotgammon` can't find its own package on a Mac, it's iCloud. It hides whatever is
+in a folder like `.venv` when the project is on a synced Desktop, and Python 3.13 skips
+the hidden file that says where the package is. A plain link does the same job:
+`ln -s "$PWD/src/robotgammon" .venv/lib/python3*/site-packages/`.
 
 There's a ROS 2 version of the whole robot too, which runs the same code wrapped in
 nodes. It's in [ros2/](ros2/README.md), with a Docker image that plays a full
@@ -114,7 +121,7 @@ python scripts/suction_test.py cycles 30                    # can the arm's sock
 python scripts/measure_tool.py --write configs/local.yaml   # touch a dot six ways: where is the cup?
 python scripts/jog.py                                       # drive the cup by typing: how high is the board?
 robotgammon rig sheets                                      # corner markers and the ChArUco board, to print
-python scripts/camera_check.py --watch                      # which way to move the camera
+python scripts/camera_check.py --watch                      # which way to move the camera, and is the light right?
 robotgammon rig camera --capture 20                         # wave the ChArUco board under it
 robotgammon rig settings                                    # do all those numbers make sense together?
 ```
@@ -153,24 +160,32 @@ poses, checkers put down up to 2.5 mm crooked, one frame each):
 
 | | |
 |---|---|
-| each point's checker count right | 97.5% |
-| whole board right, counting what it sees | 52.3% |
-| whole board right, asking "which legal move was that?" | 98.5% |
-| sure enough from one frame to accept the move, and right | 93.2% |
+| each point's checker count right | 99.8% |
+| whole board right, counting what it sees | 93.6% |
+| whole board right, asking "which legal move was that?" | 2999 of 3000 |
+| sure enough from one frame to accept the move, and right | 98.4% |
 | sure enough to accept, and wrong | 0 of 3000 |
-| dice read right (300 throws) | 96.0%, and 0 read wrong |
-| cocked dice caught | 94.0% |
+| dice read right (300 throws) | 94.5%, and 0 read wrong |
+| cocked dice caught | 96.8% |
 
-The second and third rows are the whole argument for the Bayesian bit. Counting
-checkers gets nearly every point right, but a board has 26 places to get wrong, so
-the count is only exactly right about half the time. Knowing which moves were legal
-gets it to 98.5%. What matters in a game is the next pair. Every time it got the
-board wrong it knew it wasn't sure (the most confident miss was 0.95, and it needs
-0.97), so in a game it would have looked again or asked, not played on. Nothing
-wrong got through in 3000 tries, which puts the rate at no more than about 1 in
-1000 (95% confidence). The dice reader
-never misreads a flat die. When it's unsure it rerolls, which costs a few seconds,
-not a game.
+The second and third rows are the argument for the Bayesian bit. Counting checkers gets
+nearly every point right, but a board has 26 places to get wrong, so about one picture
+in sixteen has a mistake in it somewhere. Knowing which moves were legal fixes all but
+one of those, and that one it knew it wasn't sure about (0.64, and it needs 0.97), so in
+a game it would have looked again or asked, not played on. Nothing wrong got through in
+3000 tries, which puts the rate at no more than about 1 in 1000 (95% confidence). These
+are rendered pictures, though, and a real camera in a real room will do worse. If it
+misses one checker in twenty, it's sure and right 87% of the time from one frame, and
+in 3000 tries it was sure and wrong three times. The dice reader never misreads a flat
+die. When it's unsure it rerolls, which costs half a minute, not a game.
+
+It used to be a lot worse. Counting got the whole board right only half the time, because
+black checkers on dark points hardly stand out, and it now takes a second look for
+anything the same colour as the checkers it's sure of. White and black used to be split
+at a fixed brightness, so in a dim room every white checker would have turned black. Now
+it splits them by what's in the picture. Light still matters: much dimmer or much
+brighter than the light it expects and it starts missing checkers. `camera_check.py`
+says when that's the case.
 
 **The brain** (`scripts/bench_engines.py`: 1000 money games each against gnubg
 0-ply, paired dice, no cube; PR is the average error per move times 500, over about
@@ -207,35 +222,47 @@ dice, mine lists exactly the same legal moves as gnubg and as wildbg, every time
 
 **The hands** (`scripts/bench_primitives.py`: 1000 random moves on the simulated
 table, with hits, the bar and bearing off, 2315 checkers in all). Every move came out
-right, every checker was picked up first time, and they landed 0.83 mm from where the
-arm aimed on average, 1.65 mm at the 95th percentile and 3.8 mm at worst. That's the
-simulator's idea of the arm, sag, slop and all, after the same calibration the real
-one does. The real arm gets the same test as soon as it's clamped down.
+right, every checker was picked up first time, and they landed 0.72 mm from where the
+arm aimed on average, 1.5 mm at the 95th percentile and 3.8 mm at worst, at about 12
+seconds a checker. That's the simulator's idea of the arm, sag, slop and all, and of a
+cup that always seals when it lands flat, after the same calibration the real one does.
+The real arm gets the same test as soon as it's clamped down.
 
 **The whole game** (`robotgammon sim`: a full game against a simulated
 human, rendered camera, the dice CNN, gnubg 3-ply, then `robotgammon report`). The
-arm moved 52 checkers. It picked every one up first time, and they landed 0.8 mm off
-their spot on average, 1.6 mm at the 95th percentile, measured by the camera. One was
-far enough off to put right. The simulated arm keeps its own clock at the real arm's
-speed, so turn times there are what the real arm would take plus all the computing:
+arm moved 57 checkers. It picked every one up first time, and they landed 0.8 mm off
+their spot on average, 1.7 mm at the 95th percentile and 3.6 mm at worst, measured by the
+camera. Two were far enough off to put right. The simulated arm keeps its own clock at
+the real arm's speed, so turn times there are what the real arm would take plus all the
+computing:
 
 | | |
 |---|---|
-| a robot turn | 28 s on average, 38 s at the 95th percentile, 44 s at worst |
-| of which: rolling both dice down the tower | 14.8 s |
-| moving the checkers | 10.9 s (4.6 s a checker) |
-| checking the board afterwards | 2.2 s |
-| reading the dice, thinking, looking | under a second all together |
+| a robot turn | 61 s on average, 96 s at the 95th percentile, 104 s at worst |
+| of which: rolling both dice down the tower | 30 s |
+| moving the checkers | 29 s (12.5 s a checker) |
+| checking the board afterwards | 3 s |
+| reading the dice, thinking, looking | about half a second all together |
 
-It read all 29 of the human's moves right with no questions, and asked for help once:
-the cup failed twice on a die that had landed cocked against the tray wall, which the
-arm was trying to pick up to roll again. The tower's 122 dice passed a chi-square test
-(p = 0.64), which says little with so few. Getting there found three bugs, all fixed.
-The arm stayed hovering over the dice tray after rolling, so when it had no move it
-hid the human's next roll from the camera. The hand watcher's reference picture had the arm
-in it, so once the arm moved off, the spot it had covered looked like a hand. And
-the hand check waited for a fresh camera frame five times a second, so the arm kept
-stopping to wait for the camera.
+That's slow, and on purpose: 150 mm a second between places while I get to know the arm
+(`safety.max_speed`). An earlier version of this table said 28 seconds. That was wrong.
+The simulated arm was moving three times faster than the real one is allowed to.
+
+It got all of the human's moves right and never asked for help. Once it had to ask which
+move they'd played. The last bit of that one went from a stack of nine onto a stack of
+five, and from above you can't see how high a stack is, so it couldn't tell whether
+they'd finished. The robot won, 1-0. The tower's 110 dice passed a chi-square test (p = 0.31),
+which says little with so few.
+
+Simulated games are also where the bugs turn up. The arm stayed hovering over the dice
+tray after rolling, so when it had no move it hid the human's next roll from the camera.
+The hand watcher's reference picture had the arm in it, so once the arm moved off, the
+spot it had covered looked like a hand. The first checker you get hit would have landed
+on the edge of the doubling cube, which nothing noticed until I made the simulated cube
+solid. And if you left the robot's checker on the wrong bit of the bar, it picked up thin
+air, put it down with great care and was sure it had moved. After that one I had it play
+200 quick games without a camera, 11,000 checkers: it never lost one. It asked for help
+nine times, eight of them over a cocked die it couldn't get hold of.
 
 **Rolling dice by imitation** has its own write-up: [docs/dice-skill.md](docs/dice-skill.md).
 The scripted jaw gets 88% of dice down the tower on its own, and the suction fallback
