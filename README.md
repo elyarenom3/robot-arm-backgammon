@@ -200,6 +200,7 @@ humans are around 3 to 4):
 | gnubg 2-ply | 23 | 0.3 | +0.01 (-0.07 to +0.08) |
 | gnubg 1-ply | 310 | 0.6 | +0.01 (-0.07 to +0.08) |
 | gnubg 0-ply | 2245 | 1.7 | (the opponent) |
+| my TD net, fine-tuned and looking one roll ahead | 55 | 3.4 | -0.15 (-0.23 to -0.08) |
 | wildbg | 600 | 3.5 | -0.04 (-0.12 to +0.03) |
 | my TD net, looking one roll ahead | 42 | 5.1 | -0.15 (-0.23 to -0.07) |
 | my TD net, fine-tuned on gnubg 2-ply | 1760 | 6.2 | -0.24 (-0.31 to -0.16) |
@@ -210,14 +211,14 @@ gnubg's higher plies don't measurably beat its own 0-ply over 1000 games. Its 0-
 is already very good, and the gap is smaller than the noise. wildbg is level with it
 too, which surprised me less once I'd built it with its real nets. The ones in its main
 repo are small placeholders, and with those it plays at PR 15
-([docker/wildbg.Dockerfile](docker/wildbg.Dockerfile) builds it properly). My net is a
-long way behind all of them. Letting it look one roll ahead (for its best eight moves,
+([docker/wildbg.Dockerfile](docker/wildbg.Dockerfile) builds it properly). On its own, my
+net is a long way behind all of them. Letting it look one roll ahead (for its best eight moves,
 every roll the opponent could get and their best reply to each) nearly halves its PR
 and makes it 45 times slower. Fine-tuning it on gnubg's opinion of 200,000 positions
-takes a third off its PR at full speed. Neither gain is big enough to show clearly
-over 1000 games against gnubg, but the fine-tuned net beats the original by 0.08
-points a game (0.04 to 0.12) when they play each other 4000 times. More in
-[docs/td-net.md](docs/td-net.md).
+takes a third off its PR at full speed. Do both and it gets to 3.4, level with wildbg.
+None of this is big enough to show clearly over 1000 games against gnubg, but the
+fine-tuned net beats the original by 0.08 points a game (0.04 to 0.12) when they play
+each other 4000 times. More in [docs/td-net.md](docs/td-net.md).
 
 Both engines also referee my move generator. On 100,000 random positions with random
 dice, mine lists exactly the same legal moves as gnubg and as wildbg, every time.

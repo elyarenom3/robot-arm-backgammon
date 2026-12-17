@@ -47,7 +47,7 @@ outputs and a learning rate that decays geometrically.
 - **Points a game** against gnubg 0-ply over 1000 cubeless money games, with paired
   dice: each sequence of rolls is played twice with the seats swapped, which takes most
   of the luck out. The interval is a 95% bootstrap over the pairs.
-- **PR**, the error rate humans get quoted: in 20 games against gnubg 0-ply, gnubg
+- **PR**, the error rate humans get quoted: in 100 games against gnubg 0-ply, gnubg
   3-ply scores every checker play my net makes, and PR is the average equity lost per
   decision, times 500.
 - During training, a quicker 300-game duel every few rounds, against my heuristic
@@ -55,7 +55,7 @@ outputs and a learning rate that decays geometrically.
 
 ```bash
 python scripts/train_td.py --hidden 256,256 --rounds 1500 --games 512 --eval-gnubg --out runs/td/sampled_256
-python scripts/bench_engines.py --engines net:runs/td/sampled_256/best.pt --baseline gnubg:0 --reference gnubg:3 --games 1000
+python scripts/bench_engines.py --engines net:runs/td/sampled_256/best.pt --baseline gnubg:0 --reference gnubg:3 --games 1000 --pr-games 100
 ```
 
 ## Where it stands
@@ -135,6 +135,24 @@ That's the same size as the noise in 1000 games, though, so I played the two net
 against each other instead: over 4000 paired games, the fine-tuned one wins by 0.08
 points a game (0.04 to 0.12). So it is better, by about what the PR says, and 1000
 games against gnubg just can't see that.
+
+## Both at once
+
+The fine-tuned net can look one roll ahead too (put `:1` after the checkpoint's name):
+
+| PR, 100 games | as it is | looking one roll ahead |
+|---|---|---|
+| self-play only | 9.6 | 5.1 |
+| then fine-tuned | 6.2 | 3.4 |
+
+Looking ahead takes nearly half off the PR either way, so the two add up instead of fixing
+the same mistakes twice. 3.4 is level with wildbg (3.5) and twice gnubg 0-ply (1.7). It
+manages 55 decisions a second, which is plenty for a robot that takes a minute to move its
+checkers.
+
+Against gnubg 0-ply it loses 0.15 points a game (0.08 to 0.23), the same as the original net
+does when it looks ahead. wildbg only loses 0.04 (-0.12 to +0.03), so it may still be the
+better player of the two. 1000 games isn't enough to say.
 
 ## A bug worth writing down
 
