@@ -475,7 +475,7 @@ class GameManager:
             for t in transfers:
                 target = targets.get(id(t), self.geom.pose(t.dst).xy())
                 seen = self.per.locate(t.dst, t.color, view, near=target)
-                err = None if seen is None else float(np.linalg.norm(seen - target))
+                err = None if seen is None else float(np.linalg.norm(seen[:2] - target))
                 if _round == 0 and stats is not None:
                     stats.place_errors.append(None if err is None else round(err, 2))
                 if err is None or err > self.cfg.place_tol:
@@ -484,14 +484,12 @@ class GameManager:
                 break
             for t, seen, target in bad:
                 pose = self.geom.pose(t.dst)
-                z = pose.z
                 if seen is None:
                     # Not where I put it. Perhaps I never picked it up in the first place.
-                    src = self.geom.pose(t.src)
-                    if src.z > self.geom.ct + 0.5 or not seen_at(view, src.xy(), t.color, 0.4 * self.geom.cd):
+                    seen = self._left_behind(t, view)
+                    if seen is None:
                         continue
-                    seen, z = self.per.locate(t.src, t.color, view), src.z
-                if self.table.manip.pick(seen, z) is not False:
+                if self.table.manip.pick(seen[:2], float(seen[2])) is not False:
                     self.table.manip.place(target, pose.z)
                     corrections += 1
             self.table.park()
@@ -503,6 +501,18 @@ class GameManager:
             self.ask_for_help("Something on the board doesn't look like I left it. Could you check my last move and press done?",
                               expected=(w, b))
         return corrections
+
+    def _left_behind(self, t, view) -> np.ndarray | None:
+        """Where the top of the checker for this transfer still is, if it never left."""
+        src = self.geom.pose(t.src)
+        if t.src.place is Place.BAR:
+            # It can be anywhere on the bar, but there's one more there than there should be.
+            there = [np.array([d.x, d.y, self.geom.ct]) for d in getattr(view, "detections", [])
+                     if d.color is t.color and self.geom.locate(d.x, d.y)[0] == "bar"]
+            return there[0] if len(there) > self._sides()[int(t.color)][24] else None
+        if src.z > self.geom.ct + 0.5:
+            return None  # one under it would look the same
+        return self.per.locate(t.src, t.color, view) if seen_at(view, src.xy(), t.color, 0.4 * self.geom.cd) else None
 
     def robot_double(self) -> bool:
         """Offer the cube. Returns True if the game ended (the human dropped)."""

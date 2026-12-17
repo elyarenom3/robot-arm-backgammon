@@ -254,6 +254,26 @@ def test_giving_up_on_a_checker_says_so():
         ex.run_one(Transfer(Color.WHITE, Slot(Place.POINT, 8, 2, Color.WHITE), Slot(Place.POINT, 5, 0, Color.WHITE), "move"))
 
 
+def test_reaching_for_a_checker_i_never_saw_doesnt_count_as_a_pick():
+    """Nothing there afterwards either, so "it's gone" proves nothing. It has to turn up at
+    the other end."""
+    rig = build_sim_rig(seed=0)
+    w = rig.world
+    w.set_position(INITIAL_SIDE, INITIAL_SIDE)
+    empty, dst = Slot(Place.BAR, 0, 0, Color.WHITE), Slot(Place.POINT, 20, 0, Color.WHITE)
+    ex, c = _executor(rig)
+    with pytest.raises(ManipulationError):
+        ex.run_one(Transfer(Color.WHITE, empty, dst, "enter"))
+    assert c.stats["missed"] == ex.max_attempts
+    # The camera misses one that is there: I reach for its slot, and see it arrive.
+    src = Slot(Place.POINT, 24, 1, Color.WHITE)
+    per = OraclePerception(w, rig.geom)
+    blind = Executor(rig.manip, lambda slot, color: None, verify_every=False,
+                     confirm=PickConfirmer(rig.geom, per.board, rig.manip.park, per.hidden))
+    assert blind.run_one(Transfer(Color.WHITE, src, dst, "move")).attempts == 1
+    assert w.slot_error(dst, Color.WHITE) < 4.0
+
+
 def test_a_stack_one_lower_than_the_record():
     """The game thinks there's a second layer and there isn't: two tries in thin air, and
     then one a checker's height down."""

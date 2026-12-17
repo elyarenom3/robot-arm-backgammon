@@ -332,14 +332,16 @@ def test_locate_corrects_for_stack_height(scene):
     img = r.render(w.snapshot(), rng=np.random.default_rng(1))
     per.board(img)
     slot = Slot(Place.POINT, 6, 6, Color.WHITE)  # second layer
-    xy = per.locate(slot, Color.WHITE)
+    top = per.locate(slot, Color.WHITE)
     true = w.find_checker(slot, Color.WHITE)
-    assert xy is not None and np.linalg.norm(xy - true.pos[:2]) < 2.5
+    assert top is not None and np.linalg.norm(top[:2] - true.pos[:2]) < 2.5
+    assert top[2] == pytest.approx(true.top)
 
 
 def test_a_checker_left_anywhere_on_the_bar_is_found(scene):
     """People don't know about my slots on the bar. Mine get matched to the slots they're
-    near, and the rest fill the empty slots, nearest the middle first."""
+    near, and the rest fill the empty slots, nearest the middle first. The slots in use are
+    the first ones, as many as there are checkers."""
     rig, r, per = scene
     g = rig.geom
     x = g.bar_x
@@ -348,17 +350,38 @@ def test_a_checker_left_anywhere_on_the_bar_is_found(scene):
         return SimpleNamespace(detections=[Detection(px, py, p, 1.0) for px, py, p in at])
 
     def find(k, v, near=None):
-        return per.locate(Slot(Place.BAR, 0, k, Color.WHITE), Color.WHITE, v, near=near)
+        top = per.locate(Slot(Place.BAR, 0, k, Color.WHITE), Color.WHITE, v, near=near)
+        if top is not None:
+            assert top[2] == pytest.approx(g.ct)
+        return None if top is None else top[:2]
 
     far = view((x + 2, 260.0, 1.0), (x, 227.0, 0.0), (g.point_x(7), 150.0, 1.0))
     assert find(0, far) == pytest.approx([x + 2, 260.0])
-    assert find(1, far) is None
-    second = g.pose(Slot(Place.BAR, 0, 1, Color.WHITE))
+    second, third = (g.pose(Slot(Place.BAR, 0, k, Color.WHITE)) for k in (1, 2))
     both = view((x, 330.0, 1.0), (second.x, second.y + 4, 1.0))
     assert find(1, both) == pytest.approx([second.x, second.y + 4])
     assert find(0, both) == pytest.approx([x, 330.0])
     assert find(0, both, near=[x, 325.0]) == pytest.approx([x, 330.0])
     assert find(0, view((g.point_x(7), 150.0, 1.0))) is None  # that one isn't on the bar
+    for s in (second, third):  # the only one there is, even if it's near another slot
+        assert find(0, view((s.x, s.y + 3, 1.0))) == pytest.approx([s.x, s.y + 3])
+    ends = view((x, second.y, 1.0), (x, third.y, 1.0))
+    assert {round(float(find(k, ends)[1])) for k in (0, 1)} == {round(second.y), round(third.y)}
+    between = (second.y + third.y) / 2
+    two = view((x, between, 1.0), (x, 270.0, 1.0), (x, 310.0, 1.0))
+    assert sorted(float(find(k, two)[1]) for k in range(3)) == pytest.approx([between, 270.0, 310.0])
+    # Five of them lying side by side: more than I have slots, but none of them stacked.
+    ys = [35.0, 80.0, 116.0, 260.0, 330.0]
+    five = view(*((x, y, 1.0) for y in ys))
+    assert sorted(float(find(k, five)[1]) for k in range(5)) == pytest.approx(ys)
+
+
+def test_one_more_on_the_bar_than_i_can_see_is_on_top_of_another(scene):
+    rig, r, per = scene
+    g = rig.geom
+    v = SimpleNamespace(detections=[Detection(g.bar_x, 280.0, 1.0, 1.0)])
+    heights = [per.locate(Slot(Place.BAR, 0, k, Color.WHITE), Color.WHITE, v)[2] for k in (0, 1, 2)]
+    assert heights == pytest.approx([g.ct, 2 * g.ct, 3 * g.ct])
 
 
 def test_a_checker_is_where_its_top_is_not_its_near_wall():

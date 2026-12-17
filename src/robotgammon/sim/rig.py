@@ -108,14 +108,14 @@ def build_sim_rig(seed: int = 0, calibrate_arm: bool = True, fast: bool = True, 
 
 
 def oracle_observer(world: SimWorld, noise: float = 0.3, seed: int = 0):
-    """A stand-in for perception: the true position of the checker that belongs in a
-    slot, plus some measurement noise."""
+    """A stand-in for perception: the true position of the top of the checker that belongs
+    in a slot, plus some measurement noise."""
     rng = np.random.default_rng(seed)
 
     def observe(slot, color):
         c = world.find_checker(slot, color)
         if c is None:
             return None
-        return c.pos[:2] + rng.normal(0, noise, 2)
+        return np.array([*(c.pos[:2] + rng.normal(0, noise, 2)), c.top])
 
     return observe

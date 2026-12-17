@@ -10,6 +10,8 @@ import time
 import numpy as np
 import pytest
 
+from robotgammon.core.game import Game
+from robotgammon.core.match import MatchState
 from robotgammon.core.moves import legal_plays
 from robotgammon.core.position import Color, Position
 from robotgammon.engine.simple import HeuristicEngine
@@ -193,7 +195,7 @@ def test_picks_a_checker_riding_one_layer_up(rig):
     under = Checker(Color.WHITE, top.pos.copy(), uid=999, thickness=w.ct)
     top.pos = top.pos + np.array([0.0, 0.0, w.ct])
     w.checkers.append(under)
-    ex = Executor(rig.manip, lambda slot, color: w.find_checker(slot, color).pos[:2])
+    ex = Executor(rig.manip, lambda slot, color: np.array([*w.find_checker(slot, color).pos[:2], rig.geom.pose(slot).z]))
     res = ex.run_one(Transfer(Color.WHITE, src, Slot(Place.POINT, 3, 0, Color.WHITE), "move"))
     assert res.attempts == 1
     assert w.squashed and max(w.squashed) < w.ct  # it did press hard, though
@@ -225,6 +227,28 @@ def test_a_hit_checker_goes_where_the_bar_is_free(rig):
     w, b, problems = world.counts()
     assert tuple(w) == tuple(play.result.me) and tuple(b) == tuple(play.result.opp)
     assert not problems["tilted"]
+
+
+@pytest.mark.parametrize("left_at", [[116.0], [80.0], [116.0, 76.0], [98.0, 270.0, 310.0], [35.0, 112.0, 262.0, 330.0]])
+def test_my_turn_comes_off_the_bar_wherever_they_left_me(rig, left_at):
+    """Near a slot I wouldn't be using yet, or more of them than I have slots for, all flat."""
+    mgr, human, table, rig = make_sim_session(seed=0, perception="oracle", rig=rig)
+    w, n = rig.world, len(left_at)
+    white, black = [0] * 25, [0] * 25
+    white[5], white[7], white[24] = 8, 7 - n, n
+    black[0], black[2] = 8, 7
+    w.set_position(white, black)
+    on_bar = [c for c in w.checkers if c.color is Color.WHITE and rig.geom.locate(*c.pos[:2])[0] == "bar"]
+    for c, y in zip(on_bar, left_at, strict=True):
+        c.pos[:] = rig.geom.bar_x, y, 0.0
+    w.squashed.clear()
+    mgr.game = Game(match=MatchState(length=1), white=tuple(white), black=tuple(black), turn=Color.WHITE, dice=(4, 5))
+    mgr.robot_turn()
+    turn = mgr.turns[-1]
+    assert not mgr.interventions and turn.corrections == 0
+    assert turn.picks == [1] * len(turn.picks) and None not in turn.place_errors
+    assert max(w.squashed, default=0.0) < 3.0
+    assert _board_matches_game(mgr, w)
 
 
 def test_drawing_the_picture_isnt_charged_to_the_robots_turn(rig):

@@ -23,7 +23,7 @@ def seen_at(view, xy, color, radius: float) -> bool:
 
 
 class PickConfirmer:
-    """confirm(transfer, picked_xy, placed_xy) for the Executor.
+    """confirm(transfer, picked, placed_xy, was_seen) for the Executor.
 
     look()         a fresh board view (anything with .detections)
     park()         get the arm out of the picture
@@ -46,10 +46,14 @@ class PickConfirmer:
         underneath in the same place, so seeing one there means nothing."""
         return z < self.geom.ct + 0.5
 
-    def __call__(self, t: Transfer, picked_xy, placed_xy) -> bool | None:
+    def __call__(self, t: Transfer, picked, placed_xy, was_seen: bool = True) -> bool | None:
+        """picked: where the top of the checker was, x, y and z.
+
+        Where I never saw a checker, not seeing one afterwards doesn't mean I have it. Then
+        (was_seen False) only seeing it arrive will do."""
         self.stats["asked"] += 1
-        src_z, dst_z = self.geom.pose(t.src).z, self.geom.pose(t.dst).z
-        if self._alone(src_z) and not self.hidden(np.asarray(picked_xy, float), src_z) and \
+        picked_xy, src_z, dst_z = np.asarray(picked, float)[:2], float(picked[2]), self.geom.pose(t.dst).z
+        if was_seen and self._alone(src_z) and not self.hidden(picked_xy, src_z) and \
                 not seen_at(self.look(), picked_xy, t.color, self.radius):
             return True
         # The arm is in the way, or it's a stack, or the checker does seem to be there
@@ -59,7 +63,7 @@ class PickConfirmer:
         view = self.look()
         if self._alone(dst_z) and seen_at(view, placed_xy, t.color, self.radius):
             return True
-        if self._alone(src_z):
+        if self._alone(src_z) and was_seen:
             came = not seen_at(view, picked_xy, t.color, self.radius)
         elif self._alone(dst_z):
             came = False

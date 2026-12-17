@@ -8,12 +8,13 @@ import numpy as np
 
 from ..calibration.camera import BoardCamera
 from ..core.position import Color
-from ..rig.geometry import BoardGeometry, Place, Pose, Slot
+from ..rig.geometry import BoardGeometry, Slot
 from .board_state import BoardStateEstimator, ConfusionModel, Observation
 from .cube import CubeReader, CubeReading
 from .detect import CheckerDetector, Detection
 from .dice import DiceReader, DiceReading
 from .hands import HandWatcher
+from .slots import find_in_slot
 
 
 @dataclass
@@ -53,45 +54,22 @@ class Perception:
         return self.cube_reader.read(img)
 
     def locate(self, slot: Slot, color: Color, view: BoardView | None = None, near=None) -> np.ndarray | None:
-        """Where the checker that belongs in `slot` really is (board xy at its own top
-        height), from the latest board view. `near`: where I put it, if that isn't quite
-        where the slot is."""
+        """Where the top of the checker that belongs in `slot` really is (board x, y, z),
+        from the latest board view. `near`: where I put it, if that isn't quite where the
+        slot is."""
         view = view or self.last_view
         if view is None:
             return None
-        pose = self.geom.pose(slot)
-        if near is not None:
-            pose = Pose(float(near[0]), float(near[1]), pose.z)
-        mine = [d for d in view.detections if d.color is color]
-        best = self._nearest(mine, pose)
-        if best is None and slot.place is Place.BAR:
-            best = self._loose_on_the_bar(mine, slot)
-        if best is None:
+        found = find_in_slot(self.geom, view.detections, color, slot, near)
+        if found is None:
             return None
-        if abs(pose.z - self.geom.ct) < 0.5:
-            return np.array([best.x, best.y])
+        best, z = found
+        if abs(z - self.geom.ct) < 0.5:
+            return np.array([best.x, best.y, z])
         # Detections are measured on the plane of a first-layer checker's top; a checker
         # higher up the stack sits on a different plane, so re-intersect its ray.
         px = self.cam.project(np.array([[best.x, best.y, self.geom.ct]]))
-        return self.cam.pixel_to_board(px, pose.z)[0][:2]
-
-    def _nearest(self, dets: list[Detection], pose: Pose) -> Detection | None:
-        dist = [float(np.hypot(d.x - pose.x, d.y - pose.y)) for d in dets]
-        i = int(np.argmin(dist)) if dist else -1
-        return dets[i] if dist and dist[i] < self.geom.cd * 0.8 else None
-
-    def _loose_on_the_bar(self, dets: list[Detection], slot: Slot) -> Detection | None:
-        """People don't know about my bar slots: they leave a checker they hit anywhere
-        on the bar. So the ones that aren't near any slot fill the empty slots in order,
-        nearest the middle first."""
-        geom = self.geom
-        on_bar = [d for d in dets if geom.locate(d.x, d.y)[0] == "bar"]
-        slots = [geom.pose(Slot(Place.BAR, slot.index, k, slot.color)) for k in range(int(geom.fixtures["bar_slots"]))]
-        taken = [self._nearest(on_bar, p) for p in slots]
-        loose = sorted((d for d in on_bar if not any(d is t for t in taken)), key=lambda d: abs(d.y - geom.depth / 2))
-        empty = [k for k, t in enumerate(taken) if t is None]
-        n = empty.index(slot.k) if slot.k in empty else len(loose)
-        return loose[n] if n < len(loose) else None
+        return np.array([*self.cam.pixel_to_board(px, z)[0][:2], z])
 
     def hidden(self, xy, z: float = 0.0) -> bool:
         """Is the arm in front of a checker-sized spot in the picture right now? When I

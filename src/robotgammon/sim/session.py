@@ -20,6 +20,7 @@ from ..perception.board_state import BoardStateEstimator, Observation, region_ke
 from ..perception.cube import CubeReading
 from ..perception.detect import Detection
 from ..perception.dice import DiceReading, DieReading
+from ..perception.slots import find_in_slot
 from ..play.players import EnginePlayer
 from ..records.log import MatchLog
 from ..rig.geometry import BoardGeometry
@@ -162,10 +163,10 @@ class OraclePerception:
         return float(np.linalg.norm(base + t * ab - np.asarray(xy, float)[:2])) < 55.0 + self.geom.cd / 2
 
     def locate(self, slot, color, view=None, near=None):
-        c = self.world.find_checker(slot, color, near)
-        if c is None:
-            return None
-        return c.pos[:2] + self.rng.normal(0, self.locate_noise, 2)
+        """Found the way the camera pipeline finds it, so that a game without a camera trips
+        over the same things."""
+        found = find_in_slot(self.geom, (view or self.board()).detections, color, slot, near)
+        return None if found is None else np.array([found[0].x, found[0].y, found[1]])
 
 
 @dataclass
