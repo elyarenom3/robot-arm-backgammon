@@ -1,7 +1,9 @@
 """Links to the arm: USB serial, Wi-Fi (HTTP + WebSocket) and a scripted mock for tests.
 
 Serial details that bit other people and that I handle here:
-  * RTS and DTR must be low *before* the port opens, or the ESP32 resets;
+  * the system raises RTS and DTR as it opens the port, and RTS up with DTR down is the
+    ESP32's reset. pyserial drops DTR first, so I have it keep DTR up until RTS is down.
+    A reset isn't harmless: the arm goes back to its power-on pose;
   * only one process may own the port: a second reader corrupts the JSON stream;
   * the arm also prints non-JSON lines (warnings, ESP-NOW chatter), so replies are
     matched by their "T" type;
@@ -26,6 +28,8 @@ from .protocol import encode
 
 
 class Transport(abc.ABC):
+    heard = False  # has the arm said anything at all, answer or not?
+
     @abc.abstractmethod
     def send(self, cmd: dict) -> None: ...
 
@@ -45,8 +49,9 @@ class SerialTransport(Transport):
         self.ser.baudrate = baudrate
         self.ser.timeout = 0.05
         self.ser.rts = False
-        self.ser.dtr = False
+        self.ser.dtr = True
         self.ser.open()
+        self.ser.dtr = False
         time.sleep(0.2)
         self.ser.reset_input_buffer()
         self.replies: queue.Queue[str] = queue.Queue()
@@ -72,6 +77,7 @@ class SerialTransport(Transport):
                 line = raw.decode(errors="replace").strip()
                 if not line:
                     continue
+                self.heard = True
                 if self.on_line:
                     self.on_line(line)
                 if line.startswith("{"):
@@ -165,6 +171,21 @@ class MockTransport(Transport):
         return self.responder(cmd)
 
 
+def answers(t: Transport, tries: int = 3, startup: float = 15.0) -> bool:
+    """Is the arm on the other end? If it's talking but not answering, it's still starting
+    up (it moves to its power-on pose before it listens), so I give it longer."""
+    deadline = time.monotonic() + startup
+    asked = 0
+    while asked < tries or (t.heard and time.monotonic() < deadline):
+        asked += 1
+        try:
+            t.query({"T": 105}, 1051)
+            return True
+        except TimeoutError:
+            continue
+    return False
+
+
 def find_arm_port(baudrate: int = 115200) -> str:
     """The driver board has two USB-C ports with the same CP210x chip; ask each one."""
     from serial.tools import list_ports
@@ -175,8 +196,8 @@ def find_arm_port(baudrate: int = 115200) -> str:
         try:
             t = SerialTransport(p.device, baudrate)
             try:
-                t.query({"T": 105}, 1051)
-                return p.device
+                if answers(t):
+                    return p.device
             finally:
                 t.close()
         except Exception:

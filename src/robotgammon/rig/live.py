@@ -63,16 +63,13 @@ def connect_arm(spec: str, cfg: RigConfig | None = None):
     raise RigSetupError(f"unknown arm spec {spec!r} (serial:PORT, auto, wifi:HOST or sim)")
 
 
-def _answering(t, where: str, tries: int = 3) -> RoArmM3:
+def _answering(t, where: str) -> RoArmM3:
     """The driver, once the arm has said something. Finding out now that it's the wrong
     port beats finding out from the first command that does nothing."""
-    drv = RoArmM3(t)
-    for _ in range(tries):
-        try:
-            drv.feedback()
-            return drv
-        except TimeoutError:
-            continue
+    from ..arm.transport import answers
+
+    if answers(t):
+        return RoArmM3(t)
     t.close()
     raise RigSetupError(f"the arm isn't answering on that port ({where}). Is its 12 V supply on? Its board has two USB-C sockets and "
                         "only one of them talks, and only one program at a time can use it")

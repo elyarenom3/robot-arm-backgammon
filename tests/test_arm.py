@@ -12,7 +12,7 @@ from robotgammon.arm.kinematics import ArmKinematics, ToolModel
 from robotgammon.arm.motion import MotionLimits, segment, trapezoid_profile
 from robotgammon.arm.protocol import Feedback, cmd_pid, cmd_xyzt, encode
 from robotgammon.arm.sim import SimArm, SimArmParams
-from robotgammon.arm.transport import MockTransport
+from robotgammon.arm.transport import MockTransport, SerialTransport, answers
 from robotgammon.arm.vacuum import SimVacuum
 from robotgammon.rig.config import RigConfig
 from robotgammon.rig.frames import MountTransform
@@ -41,6 +41,51 @@ def test_driver_sends_immediate_targets():
     arm.move_to(200, 10, -50, math.pi / 2)
     assert t.sent[-1]["T"] == 1041 and t.sent[-1]["z"] == -50
     assert arm.feedback().y == 2
+
+
+def test_opening_the_port_does_not_restart_the_arm(monkeypatch):
+    """RTS up with DTR down is the ESP32's reset, and the system raises both on opening."""
+    posix = pytest.importorskip("serial.serialposix")
+    pty = pytest.importorskip("pty")
+    import os
+
+    lines = {"dtr": True, "rts": True}
+    seen = []
+
+    def drive(name):
+        def update(self):
+            lines[name] = getattr(self, f"_{name}_state")
+            seen.append(dict(lines))
+        return update
+
+    monkeypatch.setattr(posix.Serial, "_update_dtr_state", drive("dtr"))
+    monkeypatch.setattr(posix.Serial, "_update_rts_state", drive("rts"))
+    ours, theirs = pty.openpty()
+    try:
+        SerialTransport(os.ttyname(theirs)).close()
+    finally:
+        os.close(ours)
+        os.close(theirs)
+    assert seen and not any(s["rts"] and not s["dtr"] for s in seen)
+    assert lines == {"dtr": False, "rts": False}
+
+
+def test_an_arm_that_is_starting_up_gets_longer_to_answer():
+    def after(n):
+        def respond(cmd):
+            if len(t.sent) <= n:
+                raise TimeoutError
+            return {"T": 1051}
+        return respond
+
+    t = MockTransport(after(6))
+    assert not answers(t) and len(t.sent) == 3  # nothing there: the other socket
+    t = MockTransport(after(6))
+    t.heard = True
+    assert answers(t) and len(t.sent) == 7
+    t = MockTransport(after(10**9))
+    t.heard = True
+    assert not answers(t, startup=0.05)  # talks, but it's no arm
 
 
 def test_trapezoid_profile():
