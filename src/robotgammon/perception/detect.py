@@ -7,6 +7,11 @@ directions (a checker can be lighter or darker than what's around it). Peaks bec
 candidates; each is then scored on how much of its rim is really there and on how
 uniform its inside is, and classified white or black from the colour of its centre.
 
+Black checkers are the hard ones: on a dark point or on the bar, or with another black
+one touching, much of the rim just isn't there to see. So they get a second look. The
+ones I'm sure of show me what my black checkers look like in this very picture, and then
+I look for discs of that colour with something else around them.
+
 This needs no training data at all. For the learned alternative (a small detector
 trained on renderer output), see perception.learned.
 """
@@ -36,6 +41,7 @@ class Detection:
     region: tuple[str, object] = ("outside", None)
     rim: float = 0.0  # share of the rim with a radial edge
     sectors: int = 0  # how many of 8 sectors around the rim have edge support
+    lab: tuple[float, float, float] = (0.0, 0.0, 0.0)  # colour of its middle
 
     @property
     def color(self) -> Color:
@@ -49,6 +55,9 @@ class DetectorParams:
     vote_blur: float = 1.5
     peak_frac: float = 0.28  # of a perfect rim's votes
     min_score: float = 0.78
+    disc_fill: float = 0.9  # second look: how much of the disc has the black checkers' colour
+    disc_alone: float = 0.55  # and how much more of it than of the ring around it
+    disc_among: float = 0.3  # the same for one among other black ones, if it has some rim
     white_l: float = 150.0  # Lab L (0..255) splitting white from black checkers
     l_soft: float = 18.0
 
@@ -75,6 +84,9 @@ class CheckerDetector:
         n = 64
         a = np.linspace(0, 2 * np.pi, n, endpoint=False)
         self._ring = np.stack([np.cos(a), np.sin(a)], 1)
+        k = int(1.4 * self.r_px)
+        q = np.hypot(*np.mgrid[-k:k + 1, -k:k + 1]) / self.r_px
+        self._disc, self._around = ((m / m.sum()).astype(np.float32) for m in (q <= 0.88, (q >= 1.12) & (q <= 1.35)))
 
     @staticmethod
     def _gradients(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -197,8 +209,7 @@ class CheckerDetector:
         a, b = rect.board_to_px([xy, xy - away])
         return np.asarray(b - a, float)
 
-    def detect_rectified(self, img: np.ndarray, rect: Rectifier) -> list[Detection]:
-        lab = cv2.cvtColor(img, cv2.COLOR_BGR2Lab).astype(np.float32)
+    def _by_rim(self, lab: np.ndarray, rect: Rectifier) -> list[Detection]:
         acc, mag, gx, gy = self._votes(lab)
         out = []
         r_in = int(self.r_px * 0.5)
@@ -207,7 +218,7 @@ class CheckerDetector:
             cx, cy, cov = self._refine(mag, gx, gy, x, y, self._rim_shift(rect, x, y))
             x0, x1 = int(cx - r_in), int(cx + r_in)
             y0, y1 = int(cy - r_in), int(cy + r_in)
-            if x0 < 0 or y0 < 0 or x1 >= img.shape[1] or y1 >= img.shape[0]:
+            if x0 < 0 or y0 < 0 or x1 >= lab.shape[1] or y1 >= lab.shape[0]:
                 continue
             patch = lab[y0:y1, x0:x1].reshape(-1, 3)
             l_mean = float(np.median(patch[:, 0]))
@@ -216,8 +227,8 @@ class CheckerDetector:
             # Inside versus just outside the rim, in colour: a real checker stands out
             # from at least part of its surroundings.
             inside = np.median(patch, 0)
-            ox = np.clip((cx + ring_out[:, 0]).astype(int), 0, img.shape[1] - 1)
-            oy = np.clip((cy + ring_out[:, 1]).astype(int), 0, img.shape[0] - 1)
+            ox = np.clip((cx + ring_out[:, 0]).astype(int), 0, lab.shape[1] - 1)
+            oy = np.clip((cy + ring_out[:, 1]).astype(int), 0, lab.shape[0] - 1)
             diffs = np.linalg.norm(lab[oy, ox] - inside, axis=1)
             contrast = float(np.clip(np.percentile(diffs, 75) / 40.0, 0, 1))
             sectors = self._last_sectors
@@ -232,16 +243,51 @@ class CheckerDetector:
                 continue
             p_white = float(1 / (1 + np.exp(-(l_mean - self.p.white_l) / self.p.l_soft)))
             bx, by = rect.px_to_board([[cx, cy]])[0]
-            out.append(Detection(float(bx), float(by), p_white, score, rim=cov, sectors=self._last_sectors))
+            out.append(Detection(float(bx), float(by), p_white, score, rim=cov, sectors=sectors,
+                                 lab=(float(inside[0]), float(inside[1]), float(inside[2]))))
+        return out
+
+    def _by_colour(self, lab: np.ndarray, rect: Rectifier, sure: list[Detection]) -> list[Detection]:
+        """The second look: discs the colour of the black checkers I'm sure of that stand
+        apart from what's around them. Where the board itself is that dark nothing does, so there I find nothing
+        rather than too much. One with black neighbours on all sides stands apart less, so
+        there some rim has to speak for it too. White checkers don't need this (they stand out from all I
+        put them on), and a light point can be exactly their colour."""
+        black = [d.lab for d in sure if d.color is Color.BLACK]
+        if len(black) < 3:  # too few to know what they look like
+            return []
+        off = np.linalg.norm(cv2.GaussianBlur(lab, (0, 0), 1.0) - np.median(black, 0).astype(np.float32), axis=2)
+        match = np.clip((26.0 - off) / 12.0, 0, 1).astype(np.float32)
+        inside = cv2.filter2D(match, -1, self._disc, borderType=cv2.BORDER_REPLICATE)
+        alone = inside - cv2.filter2D(match, -1, self._around, borderType=cv2.BORDER_REPLICATE)
+        k = int(self.r_px * 1.2) | 1
+        top = cv2.dilate(alone, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+        out = []
+        grads = None
+        for y, x in zip(*np.nonzero((alone >= top) & (inside >= self.p.disc_fill) & (alone >= self.p.disc_among))):
+            bx, by = rect.px_to_board([[x, y]])[0]
+            if any(np.hypot(d.x - bx, d.y - by) < self.geom.cd * 0.6 for d in sure):
+                continue
+            # What I see is the top and the near wall, so the top is half a wall further away.
+            shift = self._rim_shift(rect, x, y)
+            cx, cy = np.array([x, y]) - shift / 2
+            grads = grads or self._gradients(lab)
+            cx, cy, cov = self._refine(grads[2], grads[0], grads[1], cx, cy, shift)
+            if alone[y, x] < self.p.disc_alone and (
+                    cov < 0.4 or self._last_sectors < 5 or self.geom.locate(bx, by)[0] == "bar"):  # the bar can be that dark
+                continue
+            bx, by = rect.px_to_board([[cx, cy]])[0]
+            out.append(Detection(float(bx), float(by), 0.0, float(alone[y, x]), rim=cov, sectors=self._last_sectors,
+                                 lab=tuple(float(v) for v in lab[y, x])))
         return out
 
     def detect(self, img: np.ndarray) -> list[Detection]:
-        dets: list[Detection] = []
-        for rect in self.rects:
-            dets += self.detect_rectified(rect.rectify(img), rect)
+        views = [(cv2.cvtColor(rect.rectify(img), cv2.COLOR_BGR2Lab).astype(np.float32), rect) for rect in self.rects]
+        sure = [d for lab, rect in views for d in self._by_rim(lab, rect)]
+        fainter = [d for lab, rect in views for d in self._by_colour(lab, rect, sure)]
         # Regions overlap a little at their margins; merge duplicates.
         merged: list[Detection] = []
-        for d in sorted(dets, key=lambda d: -d.score):
+        for d in sorted(sure, key=lambda d: -d.score) + sorted(fainter, key=lambda d: -d.score):
             if all(np.hypot(d.x - m.x, d.y - m.y) > self.geom.cd * 0.6 for m in merged):
                 merged.append(d)
         for d in merged:

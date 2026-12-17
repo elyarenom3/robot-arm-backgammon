@@ -74,6 +74,35 @@ def test_detector_on_randomised_renders(scene):
     assert colour_err == 0 and false <= 2
 
 
+def test_black_checkers_get_a_second_look(scene):
+    """On the bar and among other black ones there's hardly any rim to see."""
+    from robotgammon.perception.detect import CheckerDetector, DetectorParams
+    from robotgammon.perception.render import RenderStyle
+
+    rig, r, _ = scene
+    g = rig.geom
+    both = CheckerDetector(g, r.cam)
+    rim_only = CheckerDetector(g, r.cam, DetectorParams(disc_fill=2.0))
+    white, black = [0] * 25, [0] * 25
+    white[5], white[7], white[12] = 5, 5, 5
+    black[2], black[3], black[4], black[24] = 5, 4, 4, 2  # three points side by side, and two on the bar
+    rng = np.random.default_rng(1)
+    missed = {both: 0, rim_only: 0}
+    for _ in range(6):
+        style = RenderStyle.randomize(rng)
+        rig.world.set_position(tuple(white), tuple(black), sloppiness=2.0)
+        img = r.render(rig.world.snapshot(), style, rng)
+        truth = [c for c in _visible_truth(rig.world) if c.color is Color.BLACK]
+        for det in (both, rim_only):
+            found = [d for d in det.detect(img) if d.color is Color.BLACK]
+            assert len(found) <= len(truth)
+            missed[det] += sum(all(np.hypot(d.x - c.pos[0], d.y - c.pos[1]) > 9 for d in found) for c in truth)
+        rig.world.set_position(tuple(white), tuple(black[:24] + [0]), sloppiness=2.0)
+        empty = both.detect(r.render(rig.world.snapshot(), style, rng))
+        assert not [d for d in empty if d.region[0] == "bar"]
+    assert missed[both] <= 1 and missed[rim_only] > 5
+
+
 def test_map_estimate_from_rendered_image(scene):
     from robotgammon.perception.render import RenderStyle
 
