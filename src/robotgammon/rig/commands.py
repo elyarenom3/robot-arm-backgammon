@@ -227,17 +227,27 @@ def _where_is_the_cube(rig) -> np.ndarray:
     return rig.geom.cube_pose("centre").xy() if seen is None else np.array(seen.xy, float)
 
 
+# The middle of a checker I calibrate with stays this far inside the board's edge. Any nearer
+# and an arm that isn't calibrated yet could put it down on the rim.
+FROM_THE_EDGE = 25.0
+
+
 def _clear_of_the_cube(rig, pts: np.ndarray, cube: np.ndarray) -> np.ndarray:
     """The same points, with the ones too close to the doubling cube moved away from it. A
     checker put down against the cube ends up leaning on it, and then the cup can't pick it
     up again. An arm that isn't calibrated yet can be a centimetre off, so I keep that much
-    room too."""
+    room too. Where the edge of the board is in the way, they go to the cube's other side."""
     near = rig.geom.cd / 2 + float(rig.geom.fixtures["cube_size"]) / np.sqrt(2) + 10.0
     off = pts[:, :2] - cube
     d = np.hypot(off[:, 0], off[:, 1])
     off[d < 1e-6], d[d < 1e-6] = (1.0, 0.0), 1.0
     out = pts.copy()
-    out[:, :2] += off * (np.maximum(near / d, 1.0) - 1.0)[:, None]
+    moved = d < near
+    out[moved, :2] = cube + (off * (near / d)[:, None])[moved]
+    x0, y0, x1, y1 = rig.geom.field_bounds()
+    e = FROM_THE_EDGE
+    over = moved & ((out[:, 0] < x0 + e) | (out[:, 0] > x1 - e) | (out[:, 1] < y0 + e) | (out[:, 1] > y1 - e))
+    out[over, :2] = 2 * cube - out[over, :2]
     return out
 
 
@@ -247,9 +257,12 @@ def _puck_grid(rig, spacing: float, cube: np.ndarray) -> np.ndarray:
     from ..calibration.procedure import calibration_grid
 
     pts = calibration_grid(rig.geom, spacing, z=calibration_z(rig.geom, rig.manip), include_fixtures=True)
-    keep = []
+    x0, y0, x1, y1 = rig.geom.field_bounds()
+    e, keep = FROM_THE_EDGE, []
     for p in pts:
         where, _ = rig.geom.locate(p[0], p[1])
+        if where in ("point", "bar"):
+            p[:2] = np.clip(p[:2], (x0 + e, y0 + e), (x1 - e, y1 - e))
         if where in ("point", "bar", "off"):
             keep.append(p)
     return _clear_of_the_cube(rig, np.array(keep), cube)
@@ -291,7 +304,8 @@ def _wait_for_hands(rig) -> None:
 def _random_spots(rig, n: int, cube: np.ndarray) -> np.ndarray:
     rng = np.random.default_rng()
     x0, y0, x1, y1 = rig.geom.field_bounds()
-    pts = np.column_stack([rng.uniform(x0 + 25, x1 - 25, n), rng.uniform(y0 + 25, y1 - 25, n),
+    e = FROM_THE_EDGE
+    pts = np.column_stack([rng.uniform(x0 + e, x1 - e, n), rng.uniform(y0 + e, y1 - e, n),
                            np.full(n, calibration_z(rig.geom, rig.manip))])
     return _clear_of_the_cube(rig, pts, cube)
 

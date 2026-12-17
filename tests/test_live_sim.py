@@ -137,7 +137,9 @@ def test_calibration_keeps_the_checker_off_the_cube(monkeypatch, tmp_path):
             # Clear of it by a centimetre, whichever way round it lies.
             assert np.hypot(*(pts[:, :2] - at).T).min() > g.cd / 2 + 25.0 / np.sqrt(2) + 5.0
             on_board = pts[pts[:, 1] > 0]
-            assert (on_board[:, 0] > x0).all() and (on_board[:, 1] < y1).all()
+            r = g.cd / 2 + 5.0  # and clear of the rim
+            assert (on_board[:, 0] > x0 + r).all() and (on_board[:, 0] < x1 - r).all()
+            assert (on_board[:, 1] > y0 + r).all() and (on_board[:, 1] < y1 - r).all()
         assert len(commands._puck_grid(rig, 70.0, cube)) == len(commands._puck_grid(rig, 70.0, np.array([-900.0, -900.0])))
     rig.perception.cube = lambda img: None  # one without a marker on it, say
     assert tuple(commands._where_is_the_cube(rig)) == (242.0, 190.0)
