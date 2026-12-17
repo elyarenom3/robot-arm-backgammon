@@ -13,7 +13,8 @@ of several camera poses with random lighting. Then:
   exact after rules    the most likely legal result of the move just played (what I do
                        during a game). This is the number that matters.
   accepted right/wrong the same, but only where one frame is sure enough for the game
-                       to accept it without looking again or asking (confidence 0.97).
+                       to accept it without looking again or asking (confidence 0.97, and
+                       the move explains the whole picture).
                        In a game a wrong move gets through only as "accepted wrong".
 
 The dice get the same treatment: two dice rolled into the tray, sometimes one of them
@@ -42,7 +43,8 @@ from robotgammon.sim.rig import build_sim_rig
 
 
 def board_scenes(rig, n: int, seed: int, sloppiness: float, cams: int, use_cnn: bool,
-                 accept: float = ManagerConfig().accept_confidence) -> dict:
+                 cfg: ManagerConfig | None = None) -> dict:
+    cfg = cfg or ManagerConfig()
     w, geom = rig.world, rig.geom
     rng = np.random.default_rng(seed)
     pyrng = random.Random(seed)
@@ -84,17 +86,22 @@ def board_scenes(rig, n: int, seed: int, sloppiness: float, cams: int, use_cnn: 
         est = per.estimator.after_roll(before[0], before[1], mover, dice, obs)
         hit = (est.best.white, est.best.black) == (tuple(after[0]), tuple(after[1]))
         rules += hit
-        if est.confidence >= accept:
+        sure = est.confidence >= cfg.accept_confidence and per.estimator.explains(est.best, obs, cfg.fit_margin)
+        if sure:
             sure_right += hit
             sure_wrong += not hit
         if not hit:
-            misses.append({"camera": k, "dice": list(dice), "mover": mover.name.lower(),
-                           "confidence": round(est.confidence, 4)})
+            misses.append({"scene": scenes, "camera": k, "dice": list(dice), "mover": mover.name.lower(),
+                           "confidence": round(est.confidence, 4), "sure": bool(sure), "before": [list(before[0]), list(before[1])],
+                           "really": [list(after[0]), list(after[1])],
+                           "read": [list(est.best.white), list(est.best.black)], "label": est.best.label,
+                           "seen": {f"{key[0]} {key[1]}": [list(v), list(vis[key])]
+                                    for key, v in obs.counts.items() if tuple(v) != tuple(vis[key])}})
         scenes += 1
     return {"scenes": scenes, "per_point_accuracy": points_right / max(1, points_total),
             "raw_exact": raw / max(1, scenes), "exact_after_15_15": resync / max(1, scenes),
             "exact_after_rules": rules / max(1, scenes), "misses_after_rules": misses,
-            "accept_confidence": accept, "accepted_right": sure_right / max(1, scenes),
+            "accept_confidence": cfg.accept_confidence, "accepted_right": sure_right / max(1, scenes),
             "accepted_wrong": sure_wrong / max(1, scenes)}
 
 
