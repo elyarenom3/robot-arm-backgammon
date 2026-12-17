@@ -221,7 +221,27 @@ def _puck_start(args, rig) -> np.ndarray:
     return rig.geom.pose(Slot(Place.BAR, int(rig.geom.robot_color), 0, rig.geom.robot_color)).xy()
 
 
-def _puck_grid(rig, spacing: float) -> np.ndarray:
+def _where_is_the_cube(rig) -> np.ndarray:
+    """Where the camera sees the doubling cube, or where it's kept if it doesn't."""
+    seen = rig.perception.cube(rig.table.capture())
+    return rig.geom.cube_pose("centre").xy() if seen is None else np.array(seen.xy, float)
+
+
+def _clear_of_the_cube(rig, pts: np.ndarray, cube: np.ndarray) -> np.ndarray:
+    """The same points, with the ones too close to the doubling cube moved away from it. A
+    checker put down against the cube ends up leaning on it, and then the cup can't pick it
+    up again. An arm that isn't calibrated yet can be a centimetre off, so I keep that much
+    room too."""
+    near = rig.geom.cd / 2 + float(rig.geom.fixtures["cube_size"]) / np.sqrt(2) + 10.0
+    off = pts[:, :2] - cube
+    d = np.hypot(off[:, 0], off[:, 1])
+    off[d < 1e-6], d[d < 1e-6] = (1.0, 0.0), 1.0
+    out = pts.copy()
+    out[:, :2] += off * (np.maximum(near / d, 1.0) - 1.0)[:, None]
+    return out
+
+
+def _puck_grid(rig, spacing: float, cube: np.ndarray) -> np.ndarray:
     """Calibration targets the camera can check with a checker: the field and my off
     tray. (The dice tray is read by the dice reader instead; the model extends there.)"""
     from ..calibration.procedure import calibration_grid
@@ -232,7 +252,7 @@ def _puck_grid(rig, spacing: float) -> np.ndarray:
         where, _ = rig.geom.locate(p[0], p[1])
         if where in ("point", "bar", "off"):
             keep.append(p)
-    return np.array(keep)
+    return _clear_of_the_cube(rig, np.array(keep), cube)
 
 
 def _find_puck(args, rig):
@@ -268,11 +288,12 @@ def _wait_for_hands(rig) -> None:
     rig.ctl.on_blocked = blocked
 
 
-def _random_spots(rig, n: int) -> np.ndarray:
+def _random_spots(rig, n: int, cube: np.ndarray) -> np.ndarray:
     rng = np.random.default_rng()
     x0, y0, x1, y1 = rig.geom.field_bounds()
-    return np.column_stack([rng.uniform(x0 + 25, x1 - 25, n), rng.uniform(y0 + 25, y1 - 25, n),
-                            np.full(n, calibration_z(rig.geom, rig.manip))])
+    pts = np.column_stack([rng.uniform(x0 + 25, x1 - 25, n), rng.uniform(y0 + 25, y1 - 25, n),
+                           np.full(n, calibration_z(rig.geom, rig.manip))])
+    return _clear_of_the_cube(rig, pts, cube)
 
 
 def _fit_sag(rig, cfg):
@@ -303,11 +324,12 @@ def rig_arm(args: argparse.Namespace) -> int:
         ctl.correction = ctl.gravity = None
         _wait_for_hands(rig)
         puck = _find_puck(args, rig)
+        cube = _where_is_the_cube(rig)
         t0 = time.time()
         if args.gravity:
             ctl.gravity = _fit_sag(rig, cfg)
-        grid = _puck_grid(rig, args.spacing)
-        cands = _puck_grid(rig, args.spacing / 2)
+        grid = _puck_grid(rig, args.spacing, cube)
+        cands = _puck_grid(rig, args.spacing / 2, cube)
         # In no particular order: a long swing of the base between two placements is what
         # tells an arm that's clamped down in the wrong place from a cup that's off centre.
         grid = grid[np.random.default_rng(0).permutation(len(grid))]
@@ -337,7 +359,7 @@ def rig_arm(args: argparse.Namespace) -> int:
             if np.hypot(dx, dy) > 8.0:
                 print(f"the arm's base seems to be {dx:+.0f}, {dy:+.0f} mm from arm_mount.base_xy. I allow for it, but "
                       "measuring that again would be better")
-        v = verify(ctl, model, puck, _random_spots(rig, 6))
+        v = verify(ctl, model, puck, _random_spots(rig, 6, cube))
         print(f"check on 6 fresh points: median {np.median(v.errors):.2f} mm, worst {v.worst:.2f} mm")
         if np.median(v.errors) > 2.0 or (v.errors > 3.5).sum() > 1:  # one bad look is only a bad look
             print("That should be about 1 mm and 2 mm. Something's loose, or moved while I was at it: the arm's clamp, the "
@@ -359,7 +381,7 @@ def rig_check(args: argparse.Namespace) -> int:
         model = ErrorModel.load(Path(args.calib) / "arm_model.json")
         _wait_for_hands(rig)
         puck = _find_puck(args, rig)
-        v = verify(rig.ctl, model, puck, _random_spots(rig, args.points), tol=args.tol)
+        v = verify(rig.ctl, model, puck, _random_spots(rig, args.points, _where_is_the_cube(rig)), tol=args.tol)
         if not len(v.errors):
             raise RigSetupError("I didn't see the checker land once. Is the light even, and the board clear?")
         # The odd miss is friction, or the camera misjudging a checker, and in a game I'd

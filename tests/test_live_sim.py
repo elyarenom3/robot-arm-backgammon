@@ -3,6 +3,8 @@ them and a rendered camera on top."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -114,6 +116,31 @@ def test_rig_arm_says_what_is_wrong(monkeypatch, tmp_path, capsys):
     fake.local.write_text("tool:\n  down: FILL_IN\n")
     assert main(fake.args("check")) == 1
     assert "tool.down should be a number" in capsys.readouterr().out
+
+
+def test_calibration_keeps_the_checker_off_the_cube(monkeypatch, tmp_path):
+    """Put down against the cube it leans on it, and the cup can't get it back."""
+    from robotgammon.perception.pipeline import Perception
+    from robotgammon.rig import commands
+
+    fake = FakeRig(monkeypatch, tmp_path)
+    fake.sim.ctl.park()
+    g, cam = fake.geom, fake.renderer.cam
+    rig = SimpleNamespace(geom=g, manip=fake.sim.manip, perception=Perception(g, cam, use_cnn=False),
+                          table=SimpleNamespace(capture=lambda: fake.renderer.render(fake.world.snapshot(), rng=fake.rng)))
+    x0, y0, x1, y1 = g.field_bounds()
+    for at in ((242.0, 190.0), (242.0, 340.0), (130.0, 200.0)):  # in the middle, on the human's side, just left somewhere
+        fake.world.cube.pos[:2] = at
+        cube = commands._where_is_the_cube(rig)
+        assert np.hypot(*(cube - at)) < 4.0
+        for pts in (commands._puck_grid(rig, 70.0, cube), commands._random_spots(rig, 500, cube)):
+            # Clear of it by a centimetre, whichever way round it lies.
+            assert np.hypot(*(pts[:, :2] - at).T).min() > g.cd / 2 + 25.0 / np.sqrt(2) + 5.0
+            on_board = pts[pts[:, 1] > 0]
+            assert (on_board[:, 0] > x0).all() and (on_board[:, 1] < y1).all()
+        assert len(commands._puck_grid(rig, 70.0, cube)) == len(commands._puck_grid(rig, 70.0, np.array([-900.0, -900.0])))
+    rig.perception.cube = lambda img: None  # one without a marker on it, say
+    assert tuple(commands._where_is_the_cube(rig)) == (242.0, 190.0)
 
 
 def test_the_puck_tells_empty_from_slipped():
