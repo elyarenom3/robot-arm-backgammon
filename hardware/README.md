@@ -67,6 +67,11 @@ nothing drifts between games. Within a few millimetres is fine for the trays; th
 calibration (`robotgammon rig arm`) visits the cradle and the dice tray, and the robot
 finds dice with the camera wherever they land.
 
+The doubling cube starts in the middle of the bar and goes to its owner's end of it
+(`fixtures.cube`, and `cube_size` if yours isn't 25 mm). When the robot hits you it puts
+your checker on your half of the bar, clear of the cube. When you hit the robot, leave its
+checker anywhere on the bar that's clear of the cube. It'll find it.
+
 The tower sits tight against the back of the dice tray, its exit lined up with the
 gap in the tray's wall.
 
