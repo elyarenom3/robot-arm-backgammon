@@ -8,7 +8,9 @@ its own checkers, keeps track of everything I do, and plays properly well.
 ## how it works 
 
 this is my arm: [Waveshare RoArm-M3](https://www.waveshare.com/wiki/RoArm-M3) 
-the only extra hardware is the camera i attached.
+the extra hardware is a camera over the board, a little suction hand (a pump, a valve and a
+rubber cup, all running off the arm itself) and a few 3D-printed parts, mostly for the dice.
+the full list is [further down](#running-the-real-thing).
 
 - **You** roll your dice into the tray and move your checkers by hand, like a normal
   person. Nothing to press, though there's a side screen with buttons if you want them.
