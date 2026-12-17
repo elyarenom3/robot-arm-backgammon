@@ -253,19 +253,18 @@ def _clear_of_the_cube(rig, pts: np.ndarray, cube: np.ndarray) -> np.ndarray:
 
 def _puck_grid(rig, spacing: float, cube: np.ndarray) -> np.ndarray:
     """Calibration targets the camera can check with a checker: the field and my off
-    tray. (The dice tray is read by the dice reader instead; the model extends there.)"""
+    tray. (The dice tray is read by the dice reader instead; the model extends there.)
+    About `spacing` apart, and spread evenly from edge to edge: in between places I've
+    measured the model is good, and beyond the last one it's guessing."""
     from ..calibration.procedure import calibration_grid
 
-    pts = calibration_grid(rig.geom, spacing, z=calibration_z(rig.geom, rig.manip), include_fixtures=True)
+    z = calibration_z(rig.geom, rig.manip)
     x0, y0, x1, y1 = rig.geom.field_bounds()
-    e, keep = FROM_THE_EDGE, []
-    for p in pts:
-        where, _ = rig.geom.locate(p[0], p[1])
-        if where in ("point", "bar"):
-            p[:2] = np.clip(p[:2], (x0 + e, y0 + e), (x1 - e, y1 - e))
-        if where in ("point", "bar", "off"):
-            keep.append(p)
-    return _clear_of_the_cube(rig, np.array(keep), cube)
+    xs, ys = (np.linspace(a + FROM_THE_EDGE, b - FROM_THE_EDGE, max(2, round((b - a - 2 * FROM_THE_EDGE) / spacing) + 1))
+              for a, b in ((x0, x1), (y0, y1)))
+    field = [[x, y, z] for x in xs for y in ys]
+    off = [p for p in calibration_grid(rig.geom, spacing, z=z) if rig.geom.locate(p[0], p[1])[0] == "off"]
+    return _clear_of_the_cube(rig, np.array(field + off), cube)
 
 
 def _find_puck(args, rig):
