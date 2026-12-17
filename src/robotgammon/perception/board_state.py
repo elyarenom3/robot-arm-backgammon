@@ -99,9 +99,13 @@ def visible_counts(white: Sequence[int], black: Sequence[int], geom: BoardGeomet
 class ConfusionModel:
     """P(observed count | visible count) for one colour in one region: every visible
     checker is detected with probability 1 - p_miss (and then reported in the wrong
-    colour with probability p_swap), plus Poisson false alarms at rate fp_rate."""
+    colour with probability p_swap), plus Poisson false alarms at rate fp_rate.
 
-    p_miss: dict[str, float] = field(default_factory=lambda: {"point": 0.01, "bar": 0.02, "off": 0.03})
+    p_miss is (white, black) for each kind of region, because they're nothing alike: I
+    hardly ever miss a white checker, and a black one on a dark point much more easily."""
+
+    p_miss: dict[str, tuple[float, float]] = field(
+        default_factory=lambda: {"point": (0.01, 0.01), "bar": (0.02, 0.02), "off": (0.03, 0.03)})
     fp_rate: dict[str, float] = field(default_factory=lambda: {"point": 0.003, "bar": 0.005, "off": 0.01})
     p_swap: float = 0.002
     n_max: int = 16
@@ -109,12 +113,13 @@ class ConfusionModel:
     def __post_init__(self):
         self._tables: dict = {}
 
-    def _table(self, kind: str) -> np.ndarray:
+    def _table(self, kind: str, color: int) -> np.ndarray:
         """log P(k observed of this colour | n visible of this colour, m visible of the other)."""
-        if kind in self._tables:
-            return self._tables[kind]
+        if (kind, color) in self._tables:
+            return self._tables[kind, color]
         n_max = self.n_max
-        pm = self.p_miss.get(kind, 0.02)
+        rates = self.p_miss.get(kind, (0.02, 0.02))
+        pm, pm_other = rates[color], rates[1 - color]
         lam = self.fp_rate.get(kind, 0.005)
         ps = self.p_swap
         tab = np.full((n_max, n_max, n_max), -50.0)
@@ -123,26 +128,27 @@ class ConfusionModel:
             keep = np.array([math.comb(n, j) * ((1 - pm) * (1 - ps)) ** j * (1 - (1 - pm) * (1 - ps)) ** (n - j)
                              for j in range(n + 1)])
             for m in range(n_max):
-                swap_in = np.array([math.comb(m, j) * ((1 - pm) * ps) ** j * (1 - (1 - pm) * ps) ** (m - j)
+                swap_in = np.array([math.comb(m, j) * ((1 - pm_other) * ps) ** j * (1 - (1 - pm_other) * ps) ** (m - j)
                                     for j in range(m + 1)])
                 dist = np.convolve(np.convolve(keep, swap_in), pois)[:n_max]
                 tab[n, m, :] = np.log(np.maximum(dist, 1e-22))
-        self._tables[kind] = tab
+        self._tables[kind, color] = tab
         return tab
 
     def loglik(self, kind: str, vis: tuple[int, int], obs: tuple[int, int]) -> float:
-        t = self._table(kind)
+        white, black = self._table(kind, 0), self._table(kind, 1)
         nm = self.n_max - 1
         w, b = min(vis[0], nm), min(vis[1], nm)
         ow, ob = min(obs[0], nm), min(obs[1], nm)
-        return float(t[w, b, ow] + t[b, w, ob])
+        return float(white[w, b, ow] + black[b, w, ob])
 
     def to_dict(self) -> dict:
         return {"p_miss": self.p_miss, "fp_rate": self.fp_rate, "p_swap": self.p_swap}
 
     @staticmethod
     def from_dict(d: dict) -> ConfusionModel:
-        return ConfusionModel(dict(d["p_miss"]), dict(d["fp_rate"]), float(d["p_swap"]))
+        miss = {k: tuple(v) if isinstance(v, (list, tuple)) else (v, v) for k, v in d["p_miss"].items()}
+        return ConfusionModel(miss, dict(d["fp_rate"]), float(d["p_swap"]))
 
     def save(self, path) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), indent=1))
@@ -157,17 +163,24 @@ class ConfusionModel:
         return ConfusionModel.load(p) if p.exists() else ConfusionModel()
 
     @staticmethod
-    def fit(pairs: Sequence[tuple[str, tuple[int, int], tuple[int, int]]], prior_n: float = 20.0) -> ConfusionModel:
+    def fit(pairs: Sequence[tuple[str, tuple[int, int], tuple[int, int]]], prior_n: float = 20.0,
+            at_least: float = 0.02) -> ConfusionModel:
         """Fit from (region kind, visible (w, b), observed (w, b)) pairs. Simple
-        moment estimates with a weak prior so rare cases don't produce zeros."""
+        moment estimates with a weak prior so rare cases don't produce zeros.
+
+        I never believe I miss fewer than `at_least`. A real camera will do worse than my
+        rendered pictures, and when I take checkers away at random to act that out, this
+        makes me wrong less often and sure more often. With perfect pictures it costs
+        almost nothing."""
         base = ConfusionModel()
         out = ConfusionModel(dict(base.p_miss), dict(base.fp_rate), base.p_swap)
         for kind in base.p_miss:
             sel = [(v, o) for k, v, o in pairs if k == kind]
-            vis = sum(v[0] + v[1] for v, _ in sel)
-            found = sum(min(o[0], v[0]) + min(o[1], v[1]) for v, o in sel)
+            vis = [sum(v[c] for v, _ in sel) for c in (0, 1)]
+            found = [sum(min(o[c], v[c]) for v, o in sel) for c in (0, 1)]
             extra = sum(max(0, o[0] - v[0]) + max(0, o[1] - v[1]) for v, o in sel)
-            out.p_miss[kind] = (vis - found + prior_n * base.p_miss[kind]) / (vis + prior_n)
+            white, black = ((vis[c] - found[c] + prior_n * base.p_miss[kind][c]) / (vis[c] + prior_n) for c in (0, 1))
+            out.p_miss[kind] = (max(white, at_least), max(black, at_least))
             out.fp_rate[kind] = (extra + prior_n * base.fp_rate[kind]) / (len(sel) + prior_n)
         return out
 
@@ -363,6 +376,12 @@ class BoardStateEstimator:
         detected = sum(a + b for a, b in obs.counts.values())
         ambiguous = vis_full and detected < 30 and hint is None
         return tuple(white), tuple(black), ambiguous
+
+    def explains(self, cand: Candidate, obs: Observation, margin: float) -> bool:
+        """Does this candidate explain the image nearly as well as the best
+        unconstrained fit (any 15 + 15 checkers)?"""
+        white, black, _ = self.resync(obs, hint=(cand.white, cand.black))
+        return self.loglik(white, black, obs) - cand.log_lik < margin
 
 
 def _region_totals(white, black) -> dict[RegionKey, tuple[int, int]]:

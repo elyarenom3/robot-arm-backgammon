@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -152,7 +153,7 @@ def test_engine_prior_matters_only_when_vision_is_weak():
     good = BoardStateEstimator(geom, ConfusionModel())
     e = good.after_roll(pos.me, pos.opp, Color.WHITE, (6, 5), obs, equities=equities)
     assert (e.best.white, e.best.black) == (seen.result.me, seen.result.opp)
-    blind = BoardStateEstimator(geom, ConfusionModel({k: 0.49 for k in ("point", "bar", "off")},
+    blind = BoardStateEstimator(geom, ConfusionModel({k: (0.49, 0.49) for k in ("point", "bar", "off")},
                                                      {k: 0.6 for k in ("point", "bar", "off")}, 0.3))
     e = blind.after_roll(pos.me, pos.opp, Color.WHITE, (6, 5), obs, equities=equities, temperature=0.05)
     assert (e.best.white, e.best.black) == (favourite.result.me, favourite.result.opp)
@@ -164,9 +165,16 @@ def test_resync_and_confusion_fit():
     obs = Observation(dict(visible_counts(INITIAL_SIDE, INITIAL_SIDE, geom)))
     w, b, ambiguous = est.resync(obs)
     assert (w, b) == (INITIAL_SIDE, INITIAL_SIDE) and not ambiguous
-    pairs = [("point", (2, 0), (2, 0))] * 90 + [("point", (2, 0), (1, 0))] * 10
+    pairs = [("point", (2, 2), (2, 2))] * 90 + [("point", (2, 2), (2, 1))] * 10
     fitted = ConfusionModel.fit(pairs)
-    assert 0.02 < fitted.p_miss["point"] < 0.06
+    white, black = fitted.p_miss["point"]
+    assert white == 0.02 and 0.04 < black < 0.06  # never as sure as the pictures make it look
+    # So a black checker I can't see is likelier than a white one I can't see.
+    assert fitted.loglik("point", (0, 2), (0, 1)) > fitted.loglik("point", (2, 0), (1, 0)) + 0.5
+    again = ConfusionModel.from_dict(json.loads(json.dumps(fitted.to_dict())))
+    assert again.p_miss == fitted.p_miss
+    old = ConfusionModel.from_dict({**fitted.to_dict(), "p_miss": {"point": 0.02}})  # one rate for both
+    assert old.p_miss["point"] == (0.02, 0.02)
 
 
 def test_dice_and_cube_readers(scene):

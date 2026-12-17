@@ -672,7 +672,7 @@ class GameManager:
                                                 equities=equities, temperature=self.cfg.prior_temperature)
             best = est.best
             key = (best.white, best.black)
-            if best.label == "move" and not done and not self._explains(best, view.observation):
+            if best.label == "move" and not done and not self.per.estimator.explains(best, view.observation, self.cfg.fit_margin):
                 # Most likely legal move, but the picture fits some other arrangement of
                 # 30 checkers much better: something is half done in a way I didn't model.
                 streak, streak_n = None, 0
@@ -698,13 +698,6 @@ class GameManager:
                     return choice, est.confidence, frame
                 static_without_move = 0
         raise NeedHelp("never saw a complete move")
-
-    def _explains(self, cand, obs) -> bool:
-        """Does this candidate explain the image nearly as well as the best
-        unconstrained fit (any 15 + 15 checkers)?"""
-        rw, rb, _ = self.per.estimator.resync(obs, hint=(cand.white, cand.black))
-        free = self.per.estimator.loglik(rw, rb, obs)
-        return free - cand.log_lik < self.cfg.fit_margin
 
     def ask_which_move(self, est) -> Play | None:
         moves = [c for c in est.candidates if c.label == "move"][:3]
