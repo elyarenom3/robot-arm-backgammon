@@ -73,7 +73,10 @@ def _parse_point(s: str) -> tuple[int, bool]:
         return BAR_POINT, hit
     if s in ("off", "o", "0"):
         return OFF, hit
-    p = int(s)
+    try:
+        p = int(s)
+    except ValueError:
+        raise IllegalMoveError(f"cannot read {s!r}, I need something like 24/18 13/11") from None
     if not 1 <= p <= NUM_POINTS:
         raise IllegalMoveError(f"bad point {s!r}")
     return p, hit

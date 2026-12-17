@@ -174,3 +174,10 @@ def test_move_generator_matches_gnubg(gnubg_module):
         assert ours == theirs, (pos.me, pos.opp, d1, d2)
         checked += 1
     assert checked == 400
+
+
+@pytest.mark.parametrize("text", ["quit", "hint", "8/x", "13//7", "/", "8", "8/5(", "13/bar", "off/5", "99/1"])
+def test_anything_that_isnt_a_move_is_an_illegal_move(text):
+    """The terminal asks again after an IllegalMoveError. Anything else ends the match."""
+    with pytest.raises(IllegalMoveError):
+        parse_play(Position.initial(), 3, 1, text)
