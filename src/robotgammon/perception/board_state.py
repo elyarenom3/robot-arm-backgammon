@@ -164,7 +164,7 @@ class ConfusionModel:
 
     @staticmethod
     def fit(pairs: Sequence[tuple[str, tuple[int, int], tuple[int, int]]], prior_n: float = 20.0,
-            at_least: float = 0.02) -> ConfusionModel:
+            at_least: float = 0.01) -> ConfusionModel:
         """Fit from (region kind, visible (w, b), observed (w, b)) pairs. Simple
         moment estimates with a weak prior so rare cases don't produce zeros.
 

@@ -104,6 +104,31 @@ def test_black_checkers_get_a_second_look(scene):
     assert missed[both] <= 1 and missed[rim_only] > 5
 
 
+def test_white_and_black_are_told_apart_in_any_light(scene):
+    from dataclasses import replace
+
+    from robotgammon.perception.detect import CheckerDetector
+    from robotgammon.perception.render import RenderStyle
+
+    rig, r, _ = scene
+    rng = np.random.default_rng(4)
+    rig.world.set_position(INITIAL_SIDE, INITIAL_SIDE, sloppiness=2.0)
+    truth = _visible_truth(rig.world)
+    for gain in (0.6, 0.8, 1.3):  # at 0.6 the white ones are darker than the line I start from
+        det = CheckerDetector(rig.geom, r.cam)
+        found = det.detect(r.render(rig.world.snapshot(), replace(RenderStyle(), gain=gain, vignette=0.3), rng))
+        assert len(found) > 0.9 * len(truth)
+        for d in found:
+            near = min(truth, key=lambda c: np.hypot(d.x - c.pos[0], d.y - c.pos[1]))
+            assert d.color is near.color
+    # With only one kind left there's nothing to compare, so the line stays where it was.
+    line = det.white_l
+    rig.world.set_position(INITIAL_SIDE, (0,) * 25, sloppiness=2.0)
+    rig.world.checkers = [c for c in rig.world.checkers if c.color is Color.WHITE]
+    assert all(d.color is Color.WHITE for d in det.detect(r.render(rig.world.snapshot(), RenderStyle(), rng)))
+    assert det.white_l == line
+
+
 def test_map_estimate_from_rendered_image(scene):
     from robotgammon.perception.render import RenderStyle
 
@@ -168,9 +193,9 @@ def test_resync_and_confusion_fit():
     pairs = [("point", (2, 2), (2, 2))] * 90 + [("point", (2, 2), (2, 1))] * 10
     fitted = ConfusionModel.fit(pairs)
     white, black = fitted.p_miss["point"]
-    assert white == 0.02 and 0.04 < black < 0.06  # never as sure as the pictures make it look
+    assert white == 0.01 and 0.04 < black < 0.06  # never as sure as the pictures make it look
     # So a black checker I can't see is likelier than a white one I can't see.
-    assert fitted.loglik("point", (0, 2), (0, 1)) > fitted.loglik("point", (2, 0), (1, 0)) + 0.5
+    assert fitted.loglik("point", (0, 2), (0, 1)) > fitted.loglik("point", (2, 0), (1, 0)) + 1
     again = ConfusionModel.from_dict(json.loads(json.dumps(fitted.to_dict())))
     assert again.p_miss == fitted.p_miss
     old = ConfusionModel.from_dict({**fitted.to_dict(), "p_miss": {"point": 0.02}})  # one rate for both

@@ -5,7 +5,9 @@ circle of known size at a known scale) and vote for centres with a fixed-radius
 Hough transform: each strong edge pixel votes one radius along its gradient in both
 directions (a checker can be lighter or darker than what's around it). Peaks become
 candidates; each is then scored on how much of its rim is really there and on how
-uniform its inside is, and classified white or black from the colour of its centre.
+uniform its inside is, and classified white or black from how light its centre is. Where
+the line between those two goes depends on the light in the room, so I take it from the
+checkers in the picture.
 
 Black checkers are the hard ones: on a dark point or on the bar, or with another black
 one touching, much of the rim just isn't there to see. So they get a second look. The
@@ -58,7 +60,7 @@ class DetectorParams:
     disc_fill: float = 0.9  # second look: how much of the disc has the black checkers' colour
     disc_alone: float = 0.55  # and how much more of it than of the ring around it
     disc_among: float = 0.3  # the same for one among other black ones, if it has some rim
-    white_l: float = 150.0  # Lab L (0..255) splitting white from black checkers
+    white_l: float = 150.0  # Lab L (0..255) splitting white from black, until I've seen both
     l_soft: float = 18.0
 
 
@@ -70,6 +72,7 @@ class CheckerDetector:
         self.geom = geom
         self.cam = cam
         self.p = params or DetectorParams()
+        self.white_l, self.l_soft = self.p.white_l, self.p.l_soft
         fx0, fy0, fx1, fy1 = geom.field_bounds()
         ox0, oy0, ox1, oy1 = geom.off_region()
         hx0, hy0, hx1, hy1 = geom.fixtures["human_bearoff_region"]
@@ -221,7 +224,6 @@ class CheckerDetector:
             if x0 < 0 or y0 < 0 or x1 >= lab.shape[1] or y1 >= lab.shape[0]:
                 continue
             patch = lab[y0:y1, x0:x1].reshape(-1, 3)
-            l_mean = float(np.median(patch[:, 0]))
             l_std = float(patch[:, 0].std())
             uniform = float(np.exp(-max(0.0, l_std - 8.0) / 18.0))
             # Inside versus just outside the rim, in colour: a real checker stands out
@@ -241,11 +243,24 @@ class CheckerDetector:
             score = float(np.clip(0.45 * cov + 0.25 * sectors / 8 + 0.15 * uniform + 0.15 * contrast, 0, 1))
             if score < self.p.min_score:
                 continue
-            p_white = float(1 / (1 + np.exp(-(l_mean - self.p.white_l) / self.p.l_soft)))
             bx, by = rect.px_to_board([[cx, cy]])[0]
-            out.append(Detection(float(bx), float(by), p_white, score, rim=cov, sectors=sectors,
+            out.append(Detection(float(bx), float(by), 0.5, score, rim=cov, sectors=sectors,
                                  lab=(float(inside[0]), float(inside[1]), float(inside[2]))))
         return out
+
+    def _tell_apart(self, found: list[Detection]) -> None:
+        """White or black? There are light ones and dark ones, and I look for the split that
+        keeps each kind closest together. With only one kind in the picture there's no
+        telling, and then I go by the last picture that had both."""
+        light = np.sort([d.lab[0] for d in found])
+        if len(light) >= 2:
+            n = np.arange(1, len(light))
+            below, above = np.cumsum(light)[:-1] / n, np.cumsum(light[::-1])[:-1][::-1] / n[::-1]
+            k = int(np.argmax(n * n[::-1] * (above - below) ** 2))
+            if above[k] - below[k] > 60.0:
+                self.white_l, self.l_soft = (above[k] + below[k]) / 2, (above[k] - below[k]) / 10
+        for d in found:
+            d.p_white = float(1 / (1 + np.exp(-(d.lab[0] - self.white_l) / self.l_soft)))
 
     def _by_colour(self, lab: np.ndarray, rect: Rectifier, sure: list[Detection]) -> list[Detection]:
         """The second look: discs the colour of the black checkers I'm sure of that stand
@@ -284,6 +299,7 @@ class CheckerDetector:
     def detect(self, img: np.ndarray) -> list[Detection]:
         views = [(cv2.cvtColor(rect.rectify(img), cv2.COLOR_BGR2Lab).astype(np.float32), rect) for rect in self.rects]
         sure = [d for lab, rect in views for d in self._by_rim(lab, rect)]
+        self._tell_apart(sure)
         fainter = [d for lab, rect in views for d in self._by_colour(lab, rect, sure)]
         # Regions overlap a little at their margins; merge duplicates.
         merged: list[Detection] = []
@@ -297,16 +313,3 @@ class CheckerDetector:
                 if hx0 <= d.x <= hx1 and hy0 <= d.y <= hy1:
                     d.region = ("human_off", None)
         return merged
-
-    def calibrate_colors(self, img: np.ndarray, white_xy, black_xy) -> None:
-        """Set the white/black split from two checkers I know (e.g. on the bar at start)."""
-        rect = self.rects[0]
-        top = rect.rectify(img)
-        lab = cv2.cvtColor(top, cv2.COLOR_BGR2Lab)
-        vals = []
-        for xy in (white_xy, black_xy):
-            u, v = rect.board_to_px([xy])[0].astype(int)
-            r = int(self.r_px * 0.5)
-            vals.append(float(np.median(lab[v - r:v + r, u - r:u + r, 0])))
-        self.p.white_l = 0.5 * (vals[0] + vals[1])
-        self.p.l_soft = max(6.0, abs(vals[0] - vals[1]) / 6)
