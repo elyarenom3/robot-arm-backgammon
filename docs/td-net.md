@@ -84,6 +84,28 @@ Looking one roll ahead helps a lot: for its best eight moves at 0-ply, the net
 averages over the opponent's 21 rolls the value after their best reply. That takes
 its PR from 9.6 to 5.1, at 42 decisions a second instead of 1940.
 
+## Do exact targets help?
+
+PureTD says they matter most, so I tried. Two copies of that checkpoint, 300 more rounds
+each (154,000 games), no exploration, the same learning rates. One kept learning from the
+position the game really reached, the other from the average over all 21 rolls.
+
+| | PR, 100 games | points a game against gnubg 0-ply, 1000 games | against where they started, 4000 games |
+|---|---|---|---|
+| where they started | 9.6 | -0.25 (-0.33 to -0.17) | |
+| sampled targets | 8.3 | -0.28 (-0.36 to -0.20) | +0.09 (0.05 to 0.13) |
+| exact targets | 8.1 | -0.25 (-0.33 to -0.17) | +0.09 (0.05 to 0.13) |
+
+More training helped both, by the same amount. Against each other, over 4000 games, they
+come out level: -0.01 points a game for the exact one (-0.04 to +0.02). An exact round
+took something like ten times as long, 30 to 50 seconds instead of 4, so for my money it's
+sampled targets and more games.
+
+That isn't PureTD being wrong. Taking the dice noise out should matter most when the noise
+is what's holding the net back, and I only tried it at the end, with a small net that had
+nearly levelled off and a learning rate low enough to average the noise out by itself.
+Trying it from the very first round would be the fair test.
+
 ## Fine-tuning on gnubg's opinion
 
 The cheap way to borrow some of gnubg's strength: take 200,000 positions from the
