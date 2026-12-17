@@ -79,6 +79,8 @@ class SerialVacuum(Vacuum):
         self._ask(f"T{vent_ms}")
 
     def _ask(self, cmd: str) -> str:
+        # An answer that came too late for the last question isn't the answer to this one.
+        self.ser.reset_input_buffer()
         self.ser.write((cmd + "\n").encode())
         return self.ser.readline().decode(errors="replace").strip()
 

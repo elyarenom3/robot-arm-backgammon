@@ -62,6 +62,74 @@ def test_the_relay_gets_its_four_bytes():
     assert p.wrote[-1] == RelayVacuum.OFF and p.closed
 
 
+class FakeNano:
+    """Answers like hardware/firmware/vacuum/vacuum.ino: one line back for every command."""
+
+    def __init__(self):
+        self.got, self.answers = [], []
+        self.pump = self.sealed = self.closed = False
+        self.late = 0  # how many answers miss the timeout
+
+    def write(self, data):
+        cmd = data.decode().strip()
+        self.got.append(cmd)
+        if cmd == "G":
+            self.pump = True
+        elif cmd in ("D", "O"):
+            self.pump = self.sealed = False
+        kpa = -41.3 if self.pump and self.sealed else -2.0
+        self.answers.append(f"kPa={kpa}\r\n" if cmd == "R" else "ok\r\n")
+
+    def readline(self):
+        if self.late:
+            self.late -= 1
+            return b""
+        return self.answers.pop(0).encode() if self.answers else b""
+
+    def reset_input_buffer(self):
+        self.answers.clear()
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def nano(monkeypatch):
+    n = FakeNano()
+    monkeypatch.setattr("serial.Serial", lambda port, *a, **kw: n)
+    monkeypatch.setattr("robotgammon.arm.vacuum.time.sleep", lambda s: None)
+    return n
+
+
+def test_the_nano_knows_whether_the_cup_has_sealed(nano):
+    v = connect_vacuum("serial:/dev/nano", None)
+    assert v.has_sensor and not nano.pump
+    v.grip()
+    assert nano.pump and v.wait_for_seal(timeout=0.02) is False  # nothing under the cup
+    nano.sealed = True
+    assert v.wait_for_seal(timeout=0.02) is True
+    v.release()
+    assert nano.got[-1] == "D" and v.holding() is False
+    v.grip()
+    v.close()
+    assert not nano.pump and nano.closed
+
+
+def test_a_late_answer_from_the_nano_isnt_taken_for_the_next_one(nano):
+    v = connect_vacuum("serial:/dev/nano", None)
+    v.grip()
+    nano.sealed = True
+    nano.late = 1
+    assert v.pressure() is None  # no answer in time
+    nano.sealed = False  # and the checker drops off
+    assert v.holding() is False
+
+
+def test_the_nano_needs_a_port():
+    with pytest.raises(RigSetupError, match="which port"):
+        connect_vacuum("serial:", None)
+
+
 def test_the_vacuum_takes_its_settings_from_the_config():
     cfg = RigConfig.load()
     cfg.raw["vacuum"] = {"duty": 200, "grip_wait": 0.5, "release_wait": 0.4}

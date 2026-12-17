@@ -85,6 +85,8 @@ def connect_vacuum(spec: str, transport, cfg: RigConfig | None = None) -> Vacuum
     waits = {"grip_wait": float(v.get("grip_wait", 0.3)), "release_wait": float(v.get("release_wait", 0.25))}
     kind, _, where = spec.partition(":")
     if kind == "serial":
+        if not where:
+            raise RigSetupError("which port is the Nano on? --vacuum serial:PORT")
         vac: Vacuum = SerialVacuum(where)
     elif kind == "relay":
         if not where:
