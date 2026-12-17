@@ -47,6 +47,7 @@ def check_settings(cfg: RigConfig, calib_dir: str | Path | None = None) -> Repor
     _numbers(cfg, rep)
     if not rep.errors:
         _reach(cfg, rep)
+        _bar(cfg, rep)
     if calib_dir is not None:
         _records(cfg, Path(calib_dir), rep)
     return rep
@@ -156,6 +157,23 @@ def _reach(cfg: RigConfig, rep: Report) -> None:
     if clear < 1.0:
         rep.warnings.append(f"at that angle the jaw tips come within {max(0.0, clear):.0f} mm of the checkers next to the one "
                             "I'm picking: the cup should stick out further past them")
+
+
+def _bar(cfg: RigConfig, rep: Report) -> None:
+    """The doubling cube stands on the bar too. Is it clear of the checkers I put there?"""
+    geom = BoardGeometry(cfg)
+    half = float(geom.fixtures["cube_size"]) / 2
+    for where in ("centre", "robot", "human"):
+        cube = geom.cube_pose(where).xy()
+        for c in (Color.WHITE, Color.BLACK):
+            for k in range(int(geom.fixtures["bar_slots"])):
+                xy = geom.pose(Slot(Place.BAR, int(c), k, c)).xy()
+                gap = float(np.linalg.norm(np.maximum(np.abs(xy - cube) - half, 0.0))) - geom.cd / 2
+                if gap < 3.0:
+                    whose = "my" if c is geom.robot_color else "your"
+                    rep.errors.append(f"{whose} bar checker {k + 1} and the doubling cube ({where}) would be "
+                                      + (f"only {gap:.0f} mm apart" if gap > 0 else "in the same place")
+                                      + ": fixtures.bar_center_gap, bar_slots and cube decide that")
 
 
 def _records(cfg: RigConfig, calib: Path, rep: Report) -> None:

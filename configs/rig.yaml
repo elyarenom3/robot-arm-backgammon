@@ -61,8 +61,11 @@ vacuum:
   release_wait: 0.25       # seconds from switching off to moving away: the valve lets the air in
 
 fixtures:
-  bar_slots: 5             # per colour, on the bar, robot's checkers nearest the robot
-  bar_center_gap: 10.0
+  # Checkers on the bar, the robot's on its own half. They share it with the doubling cube,
+  # in the middle or at its owner's end, so each colour gets three spots clear of both,
+  # and a fourth checker goes on top of the first.
+  bar_slots: 3
+  bar_center_gap: 20.0     # from the middle of the bar to the first checker's edge
   # Everything the arm handles off the board sits beside and behind its base, within
   # about 250 mm, where it is most accurate. Coordinates are in the board frame.
   bearoff_tray:            # robot's borne-off checkers, 3 x 5 grid, right of the base

@@ -38,6 +38,8 @@ def test_my_own_settings_are_fine():
     ("tool: {down: 60}", "can't reach"),
     ("tool: {gripper_hold: 0.2}", "gripper_hold"),
     ("vacuum: {duty: 300}", "duty"),
+    ("fixtures: {bar_center_gap: 10}", "doubling cube (centre)"),
+    ("fixtures: {bar_slots: 5}", "doubling cube (human)"),
 ])
 def test_impossible_settings_are_errors(tmp_path, text, says):
     assert says in " ".join(check_settings(local(tmp_path, text)).errors)

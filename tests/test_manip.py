@@ -6,7 +6,7 @@ from robotgammon.core.position import INITIAL_SIDE, Color, Position
 from robotgammon.manip.executor import Executor
 from robotgammon.manip.planner import plan_play, travel_mm
 from robotgammon.rig.config import RigConfig
-from robotgammon.rig.geometry import BoardGeometry, Place
+from robotgammon.rig.geometry import BoardGeometry, Place, Slot
 from robotgammon.sim.rig import build_sim_rig, oracle_observer
 
 
@@ -118,6 +118,23 @@ def test_robot_hits_and_stacks(rig):
     w, b, problems = world.counts()
     assert tuple(w) == tuple(play.result.me) and tuple(b) == tuple(play.result.opp)
     assert b[24] == 1 and not problems["tilted"]
+
+
+def test_the_cube_is_in_nobodys_way(rig):
+    """The doubling cube is on the bar with the checkers that get hit. It used to overlap
+    the first one, and nothing in here noticed because you could put a checker through it."""
+    world, geom = rig.world, rig.geom
+    world.set_position([0] * 25, [0] * 25)
+    for where in ("centre", "robot", "human"):
+        world.cube.pos = np.array([*geom.cube_pose(where).xy(), 0.0])
+        for color in (Color.WHITE, Color.BLACK):
+            for k in range(3):
+                xy = geom.pose(Slot(Place.BAR, int(color), k, color)).xy()
+                assert world._support(xy, None) == (0.0, False), (where, color, k)
+                assert np.linalg.norm(world._cube_overlap(xy + [0.0, 4.0])) == 0
+    cube = geom.cube_pose("centre").xy()
+    world.cube.pos = np.array([*cube, 0.0])
+    assert world._support(cube + [0.0, 27.0], None)[1]  # on its edge, so it leans
 
 
 def test_dice_down_the_tower_and_cube(rig):
