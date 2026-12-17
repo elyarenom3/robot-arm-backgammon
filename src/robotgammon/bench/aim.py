@@ -29,6 +29,10 @@ MARGIN = 0.01  # of the picture, to have left over round everything
 LEAST_DETAIL = 0.85  # px per mm; scripts/bench_perception.py runs at 0.9, and I have no numbers below that
 MOST_TILT = 10.0  # degrees
 SQUINT = 0.10  # how far from square the picture may look before I call it stretched
+# Rendered boards from very dim to blown out: past these I start to lose checkers, white
+# ones on light points when it's too bright, and black ones when it's too dark.
+MOST_BLOWN = 0.01  # share of the board that's pure white
+LEAST_LIGHT = 150.0  # how light (0 to 255) the markers' white paper should come out
 
 
 @dataclass
@@ -199,6 +203,7 @@ def look(img: np.ndarray, cfg: RigConfig, intr: Intrinsics, measured: bool = Fal
     eye = cam.center_board()
     out.height = float(eye[2])
     out.tilt = math.degrees(math.acos(min(1.0, abs(float(cam.r[2, 2])))))
+    out.problems += _light(img, cam, geom, found, cfg["cameras"]["overhead"].get("exposure"))
     things = areas(cfg, geom)
     for name, pts in things.items():
         px = cam.project(pts)
@@ -209,6 +214,28 @@ def look(img: np.ndarray, cfg: RigConfig, intr: Intrinsics, measured: bool = Fal
     if missing and not out.advice:
         out.advice.append(f"find marker {' and '.join(missing)}: it should be in the picture. Is something on it, or shining on it?")
     return out
+
+
+def _light(img: np.ndarray, cam: BoardCamera, geom: BoardGeometry, found: dict, exposure) -> list[str]:
+    """Too bright or too dark to tell the checkers from the board?"""
+    def inside(*outlines) -> np.ndarray:
+        mask = np.zeros(img.shape[:2], np.uint8)
+        for px in outlines:
+            cv2.fillConvexPoly(mask, np.round(px).astype(np.int32), 1)
+        return img[mask > 0]
+
+    w, d = geom.width, geom.depth
+    board = inside(cam.project(np.array([[0, 0, 0], [w, 0, 0], [w, d, 0], [0, d, 0]], float)))
+    paper = float(np.percentile(inside(*found.values()).max(1), 90))
+    setting = f"cameras.overhead.exposure by one (it's {exposure}; some cameras ignore it)" if exposure is not None else "its exposure"
+    blown = float((board.min(1) >= 250).mean())
+    if blown > MOST_BLOWN:
+        return [f"it's too bright: {100 * blown:.0f}% of the board comes out pure white, and a white checker on a light point "
+                f"disappears in that. Turn the light down or away, or lower {setting}"]
+    if paper < LEAST_LIGHT:
+        return [f"it's too dark: the white of the markers comes out grey ({paper:.0f} of 255), and black checkers get hard to see. "
+                f"Turn up the light, or raise {setting}"]
+    return []
 
 
 def _distort(px: np.ndarray, intr: Intrinsics) -> np.ndarray:

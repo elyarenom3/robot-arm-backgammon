@@ -445,6 +445,15 @@ def test_a_marker_turned_round(table):
 
 
 @needs_cv2
+def test_camera_check_says_when_the_light_is_wrong(table):
+    img = table().astype(float)
+    assert seen(img.clip(0, 255).astype(np.uint8)).ok
+    bright, dim = seen((img * 1.5).clip(0, 255).astype(np.uint8)), seen((img * 0.5).astype(np.uint8))
+    assert not bright.ok and bright.problems[0].startswith("it's too bright")
+    assert not dim.ok and dim.problems[0].startswith("it's too dark") and "(it's -6;" in dim.problems[0]
+
+
+@needs_cv2
 def test_camera_check_on_a_photo(table, tmp_path, capsys):
     import cv2
 
