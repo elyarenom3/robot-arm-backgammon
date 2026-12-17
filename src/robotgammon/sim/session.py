@@ -141,7 +141,8 @@ class OraclePerception:
         for d in self.world.dice:
             if d is self.world.held:
                 continue
-            out.append(DieReading(d.value, (float(d.pos[0]), float(d.pos[1])), d.cocked, 1.0))
+            x, y = d.top(self.world.die_size)[0]  # like the camera, I see a cocked die's top face
+            out.append(DieReading(d.value, (float(x), float(y)), d.cocked, 1.0))
         return DiceReading(out)
 
     def cube(self, img=None) -> CubeReading:
@@ -160,8 +161,8 @@ class OraclePerception:
         t = float(np.clip((np.asarray(xy, float)[:2] - base) @ ab / max(1e-9, ab @ ab), 0.0, 1.0))
         return float(np.linalg.norm(base + t * ab - np.asarray(xy, float)[:2])) < 55.0 + self.geom.cd / 2
 
-    def locate(self, slot, color, view=None):
-        c = self.world.find_checker(slot, color)
+    def locate(self, slot, color, view=None, near=None):
+        c = self.world.find_checker(slot, color, near)
         if c is None:
             return None
         return c.pos[:2] + self.rng.normal(0, self.locate_noise, 2)

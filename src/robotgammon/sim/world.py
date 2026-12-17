@@ -181,6 +181,18 @@ class SimWorld:
                 break
         return xy
 
+    def _cube_overlap(self, xy: np.ndarray) -> np.ndarray:
+        """How far a checker at xy would have to move (and which way) to clear the cube;
+        zero if it isn't in its way."""
+        half = self.cube_size / 2
+        v = np.asarray(xy, float) - self.cube.pos[:2]
+        near = np.clip(v, -half, half)
+        d = float(np.linalg.norm(v - near))
+        if d >= self.cd / 2 or self.cube is self.held:
+            return np.zeros(2)
+        out = (v - near) / d if d > 1e-6 else np.array([0.0, math.copysign(1.0, v[1])])
+        return out * (self.cd / 2 - d)
+
     def _drop_new(self, color: Color, slot: Slot, sloppiness: float) -> Checker:
         pose = self.geom.pose(slot)
         xy = pose.xy() + (self.rng.normal(0, sloppiness, 2) if sloppiness else 0.0)
@@ -214,6 +226,8 @@ class SimWorld:
             if d < self.cd * 0.9 and c.top > z:
                 z = c.top
                 tilted = d > 0.3 * self.cd
+        if z < self.cube_size and np.linalg.norm(self._cube_overlap(xy)) > 0.5:
+            return z, True  # leaning on the cube
         return z, tilted
 
     def _tray_spot(self) -> np.ndarray:
@@ -389,10 +403,22 @@ class SimWorld:
         pose = self.geom.pose(dst)
         self.checkers = [o for o in self.checkers if o is not c]
         xy = self._nudge(pose.xy() + self.rng.normal(0, self.human_sloppiness, 2))
+        if dst.place is Place.BAR:
+            xy = self._anywhere_on_the_bar(xy)
         c.pos = np.array([xy[0], xy[1], 0.0])
         c.pos[2], c.tilted = self._support(xy, exclude=c)
         c.tilted = False  # people square their stacks up
         self.checkers.append(c)
+
+    def _anywhere_on_the_bar(self, otherwise: np.ndarray) -> np.ndarray:
+        """Nobody thinks about where on the bar they put a checker, only that it's clear
+        of whatever is there already."""
+        r = self.cd / 2
+        for _ in range(50):
+            xy = np.array([self.geom.bar_x + self.rng.normal(0, 1.5), self.rng.uniform(r, self.geom.depth - r)])
+            if not self._cube_overlap(xy).any() and all(np.linalg.norm(c.pos[:2] - xy) > self.cd + 2 for c in self.checkers):
+                return xy
+        return otherwise
 
     def human_roll(self) -> list[int]:
         for d in self.dice:
@@ -404,18 +430,18 @@ class SimWorld:
         return [d.value for d in self.dice]
 
     # ------------------------------------------------------------------ queries
-    def find_checker(self, slot: Slot, color: Color | None = None) -> Checker | None:
+    def find_checker(self, slot: Slot, color: Color | None = None, near=None) -> Checker | None:
         """The physical checker that best matches a slot: right colour, nearest the slot
-        centre, and on top of its stack."""
+        centre (or `near`), and on top of its stack."""
         pose = self.geom.pose(slot)
-        best, best_d = None, 1e9
-        for c in self.checkers:
-            if color is not None and c.color is not color:
-                continue
-            d = float(np.linalg.norm(c.pos[:2] - pose.xy())) + 0.5 * abs(c.top - pose.z)
-            if d < best_d:
-                best, best_d = c, d
-        return best if best_d < self.cd else None
+        at = pose.xy() if near is None else np.asarray(near, float)
+        some = [c for c in self.checkers if color is None or c.color is color]
+        if slot.place is Place.BAR:
+            some = [c for c in some if self.geom.locate(c.pos[0], c.pos[1])[0] == "bar"]
+        best = min(some, key=lambda c: float(np.linalg.norm(c.pos[:2] - at)) + 0.5 * abs(c.top - pose.z), default=None)
+        if best is None or slot.place is Place.BAR:  # people leave those anywhere on the bar
+            return best
+        return best if float(np.linalg.norm(best.pos[:2] - at)) + 0.5 * abs(best.top - pose.z) < self.cd else None
 
     def top_checker_near(self, xy, color: Color | None = None, radius: float | None = None) -> Checker | None:
         r = radius if radius is not None else self.cd * 0.8

@@ -10,10 +10,11 @@ import time
 import numpy as np
 import pytest
 
-from robotgammon.core.position import Color
+from robotgammon.core.moves import legal_plays
+from robotgammon.core.position import Color, Position
 from robotgammon.engine.simple import HeuristicEngine
 from robotgammon.manip.executor import Executor, clear_of
-from robotgammon.manip.planner import Transfer
+from robotgammon.manip.planner import Transfer, plan_play
 from robotgammon.play.players import EnginePlayer
 from robotgammon.rig.geometry import Place, Slot
 from robotgammon.sim.rig import build_sim_rig
@@ -197,6 +198,33 @@ def test_picks_a_checker_riding_one_layer_up(rig):
     assert res.attempts == 1
     assert w.squashed and max(w.squashed) < w.ct  # it did press hard, though
     assert w.find_checker(Slot(Place.POINT, 3, 0, Color.WHITE), Color.WHITE) is top
+
+
+def test_a_hit_checker_goes_where_the_bar_is_free(rig):
+    """The human hit me, and left my checker just where I put theirs. I come in from the
+    bar and hit them back: theirs mustn't land on top of mine."""
+    mgr, human, table, rig = make_sim_session(seed=0, perception="oracle", rig=rig)
+    geom, world = rig.geom, rig.world
+    theirs = [geom.pose(Slot(Place.BAR, 1, k, Color.BLACK)).xy() for k in range(3)]
+    dst = Slot(Place.BAR, 1, 0, Color.BLACK)
+    assert mgr._free_on_the_bar(dst, []) == pytest.approx(theirs[0])
+    assert mgr._free_on_the_bar(dst, [theirs[0] + [1.0, 3.0]]) == pytest.approx(theirs[2])
+    white = [0] * 25
+    white[5], white[24] = 14, 1
+    black = [0] * 25
+    black[4], black[5] = 1, 14  # a blot on my 20 point
+    world.set_position(white, black)
+    mine = next(c for c in world.checkers if c.color is Color.WHITE and geom.locate(*c.pos[:2])[0] == "bar")
+    mine.pos[:2] = theirs[0] + [1.0, 3.0]
+    play = next(p for p in legal_plays(Position(tuple(white), tuple(black)), 5, 3) if any(s.hit for s in p.submoves))
+    transfers = plan_play(white, black, Color.WHITE, play, geom)
+    view = mgr.per.board(None)
+    ex = Executor(rig.manip, lambda slot, color: mgr.per.locate(slot, color, view), verify_every=False,
+                  place_adjust=mgr._placement_adjuster(view))
+    ex.run(transfers)
+    w, b, problems = world.counts()
+    assert tuple(w) == tuple(play.result.me) and tuple(b) == tuple(play.result.opp)
+    assert not problems["tilted"]
 
 
 def test_drawing_the_picture_isnt_charged_to_the_robots_turn(rig):

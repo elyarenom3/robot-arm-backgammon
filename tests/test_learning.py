@@ -192,7 +192,9 @@ def test_a_whole_game_becomes_episodes(rig):
     rolls = [t for t in tasks if t == "roll the dice down the tower"]
     assert len(moves) == len(moved) and moves[0] == f"move checkers: {moved[0].play}"
     assert len(rolls) >= sum(1 for t in mgr.turns if t.color == "robot" and t.dice)
-    assert len(ds.episodes) == len(tasks) and ds.finalized
+    cocked = sum(1 for t in mgr.throws if t["by"] == "robot" and t["cocked"])  # rolled again, so I don't keep those
+    assert rec.dropped == cocked
+    assert len(ds.episodes) == len(tasks) - cocked and ds.finalized
     assert all(len(ep) > 10 for ep in ds.episodes)
     # the state is the previous action, so the two line up shifted by one
     ep = ds.episodes[0]

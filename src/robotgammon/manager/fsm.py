@@ -50,7 +50,7 @@ from ..manip.planner import plan_play
 from ..manip.primitives import ManipulationError
 from ..play.players import EnginePlayer, cube_context
 from ..records.log import MatchLog
-from ..rig.geometry import Place
+from ..rig.geometry import Place, Slot
 from .interaction import Interaction
 from .table import Table
 
@@ -430,7 +430,8 @@ class GameManager:
 
     def _placement_adjuster(self, view):
         """Placement targets nudged clear of the checkers I can see, so a neighbour a
-        person left a few mm off its slot doesn't make me land on its rim."""
+        person left a few mm off its slot doesn't make me land on its rim. On the bar,
+        where people leave checkers anywhere, I take another slot if mine isn't free."""
         seen = [np.array([d.x, d.y], float) for d in getattr(view, "detections", [])]
         placed: list = []
         geom = self.geom
@@ -442,12 +443,24 @@ class GameManager:
                 if np.linalg.norm(seen[i] - picked) < geom.cd * 0.5:
                     seen.pop(i)
             out = np.asarray(xy, float)
-            if t.dst.place is Place.POINT and geom.pose(t.dst).z < geom.ct + 0.5:
-                out = clear_of(out, seen + placed, geom.cd)
+            if geom.pose(t.dst).z < geom.ct + 0.5:  # not going on top of another one
+                if t.dst.place is Place.POINT:
+                    out = clear_of(out, seen + placed, geom.cd)
+                elif t.dst.place is Place.BAR:
+                    out = self._free_on_the_bar(t.dst, seen + placed)
             placed.append(out)
             return out
 
         return adjust
+
+    def _free_on_the_bar(self, dst: Slot, there: list) -> np.ndarray:
+        geom, n = self.geom, int(self.geom.fixtures["bar_slots"])
+        slots = [geom.pose(Slot(Place.BAR, int(c), k, c)).xy() for c in (dst.color, dst.color.other) for k in range(n)]
+        first = geom.pose(dst).xy()
+        for xy in [first, *slots]:
+            if all(np.linalg.norm(xy - o) > geom.cd + 1.0 for o in there):
+                return xy
+        return first
 
     def verify_robot_move(self, transfers, targets: dict | None = None, stats: TurnStats | None = None) -> int:
         """Look at the board with the arm out of the way; re-place anything that is off
@@ -460,8 +473,8 @@ class GameManager:
             view = self.per.board(self._frame())
             bad = []
             for t in transfers:
-                seen = self.per.locate(t.dst, t.color, view)
                 target = targets.get(id(t), self.geom.pose(t.dst).xy())
+                seen = self.per.locate(t.dst, t.color, view, near=target)
                 err = None if seen is None else float(np.linalg.norm(seen - target))
                 if _round == 0 and stats is not None:
                     stats.place_errors.append(None if err is None else round(err, 2))

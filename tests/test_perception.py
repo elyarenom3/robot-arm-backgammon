@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from conftest import needs_cv2
@@ -11,6 +13,7 @@ from robotgammon.perception.board_state import (
     Observation,
     visible_counts,
 )
+from robotgammon.perception.detect import Detection
 from robotgammon.rig.config import RigConfig
 from robotgammon.rig.geometry import BoardGeometry, Place, Slot
 
@@ -272,7 +275,30 @@ def test_locate_corrects_for_stack_height(scene):
     assert xy is not None and np.linalg.norm(xy - true.pos[:2]) < 2.5
 
 
-@needs_cv2
+def test_a_checker_left_anywhere_on_the_bar_is_found(scene):
+    """People don't know about my slots on the bar. Mine get matched to the slots they're
+    near, and the rest fill the empty slots, nearest the middle first."""
+    rig, r, per = scene
+    g = rig.geom
+    x = g.bar_x
+
+    def view(*at):
+        return SimpleNamespace(detections=[Detection(px, py, p, 1.0) for px, py, p in at])
+
+    def find(k, v, near=None):
+        return per.locate(Slot(Place.BAR, 0, k, Color.WHITE), Color.WHITE, v, near=near)
+
+    far = view((x + 2, 260.0, 1.0), (x, 227.0, 0.0), (g.point_x(7), 150.0, 1.0))
+    assert find(0, far) == pytest.approx([x + 2, 260.0])
+    assert find(1, far) is None
+    second = g.pose(Slot(Place.BAR, 0, 1, Color.WHITE))
+    both = view((x, 330.0, 1.0), (second.x, second.y + 4, 1.0))
+    assert find(1, both) == pytest.approx([second.x, second.y + 4])
+    assert find(0, both) == pytest.approx([x, 330.0])
+    assert find(0, both, near=[x, 325.0]) == pytest.approx([x, 330.0])
+    assert find(0, view((g.point_x(7), 150.0, 1.0))) is None  # that one isn't on the bar
+
+
 def test_a_checker_is_where_its_top_is_not_its_near_wall():
     """Off to the side the camera sees a checker's wall too, and on a black one the edge
     that stands out there is the bottom rim. Taking that for the top pulls the checker
